@@ -1,0 +1,81 @@
+{
+  "meta": {
+    "app": "Sprite Hop",
+    "model": "gemini-nano-banana-3",
+    "view": "top-down",
+    "image": "sheet.png",
+    "format": "RGBA8888",
+    "size": {
+      "w": 1024,
+      "h": 256
+    },
+    "frameSize": {
+      "w": 256,
+      "h": 256
+    }
+  },
+  "frames": {
+    "idle": {
+      "frame": {
+        "x": 0,
+        "y": 0,
+        "w": 256,
+        "h": 256
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.9375
+      }
+    },
+    "walk1": {
+      "frame": {
+        "x": 256,
+        "y": 0,
+        "w": 256,
+        "h": 256
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.9375
+      }
+    },
+    "walk2": {
+      "frame": {
+        "x": 512,
+        "y": 0,
+        "w": 256,
+        "h": 256
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.9375
+      }
+    },
+    "jump": {
+      "frame": {
+        "x": 768,
+        "y": 0,
+        "w": 256,
+        "h": 256
+      },
+      "anchor": {
+        "x": 0.5,
+        "y": 0.9375
+      }
+    }
+  },
+  "animations": {
+    "idle": [
+      "idle"
+    ],
+    "walk": [
+      "walk1",
+      "idle",
+      "walk2",
+      "idle"
+    ],
+    "jump": [
+      "jump"
+    ]
+  }
+}

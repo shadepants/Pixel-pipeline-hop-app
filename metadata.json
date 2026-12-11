@@ -1,0 +1,8 @@
+{
+  "name": "Remix Sprite Hop",
+  "description": "Turn any photo or doodle into an animated transparent sprite sheet with Nano Banana 3.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}
