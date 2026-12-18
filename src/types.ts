@@ -81,7 +81,7 @@ export type SpriteFrameRole =
   | 'action'
   | 'custom';
 
-export type StageWorkspaceTab = 'stage' | 'debugger';
+export type StageWorkspaceTab = 'stage' | 'debugger' | 'pixel-studio';
 
 export type OnionSkinMode = 'off' | 'prev' | 'prev-next';
 
@@ -199,6 +199,8 @@ export interface SpriteFrameItem {
   alpha?: SpriteFrameImageLayer | null;
   bounds?: AlphaBounds;
   manualEdit?: ImageData | null;
+  offsetX?: number;
+  offsetY?: number;
 }
 
 export interface SpriteFrameAsset {

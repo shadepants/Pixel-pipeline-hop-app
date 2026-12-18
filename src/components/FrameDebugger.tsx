@@ -9,6 +9,7 @@ import {
   isFrameLastEnabled,
   MAX_FPS,
   MIN_FPS,
+  resolveExportPlan,
 } from '../lib/frameStore.ts';
 import {
   CELL_REGEN_CALL_COUNT,
@@ -47,6 +48,13 @@ interface FrameDebuggerProps {
   onRegenerateCell: (cellIndex: number, frameId: string) => void;
   onAcceptPendingCell: () => void;
   onRejectPendingCell: () => void;
+  onNudgeFrame: (frameId: string, dx: number, dy: number) => void;
+  onResetFrameOffset: (frameId: string) => void;
+  canUndo: boolean;
+  canRedo: boolean;
+  onUndo: () => void;
+  onRedo: () => void;
+  onOpenPixelEditorForFrame?: (frameId: string) => void;
 }
 
 const BACKDROP_OPTIONS: readonly { id: StageBackdrop; label: string }[] = [
@@ -163,38 +171,103 @@ export function FrameDebugger({
   onRegenerateCell,
   onAcceptPendingCell,
   onRejectPendingCell,
+  onNudgeFrame,
+  onResetFrameOffset,
+  canUndo,
+  canRedo,
+  onUndo,
+  onRedo,
+  onOpenPixelEditorForFrame,
 }: FrameDebuggerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tintCanvasRef = useRef<HTMLCanvasElement | null>(null);
 
   const [isPlaying, setIsPlaying] = useState(true);
+  const [activeTag, setActiveTag] = useState<string>('all');
   const [selectedFrameId, setSelectedFrameId] = useState<string | null>(null);
+  const [playbackCursor, setPlaybackCursor] = useState(0);
 
   const enabledFrames = useMemo(() => getEnabledLoadedFrames(frames), [frames]);
+  const exportPlan = useMemo(
+    () => resolveExportPlan(frames, actionLabel),
+    [frames, actionLabel],
+  );
 
-  // Keep selectedFrameId pinned to a valid enabled frame whenever enabled frames change
-  const activeEnabledIdx = useMemo(() => {
-    if (enabledFrames.length === 0) return -1;
+  const availableTags = useMemo(
+    () =>
+      exportPlan.animations.map((anim) => ({
+        name: anim.name,
+        loop: anim.loop,
+        count: anim.frames.length,
+        frameIds: new Set(anim.frames.map((d) => d.item.id)),
+        frames: anim.frames
+          .map((d) => enabledFrames.find((f) => f.id === d.item.id))
+          .filter((f): f is SpriteFrameItem => Boolean(f)),
+      })),
+    [exportPlan, enabledFrames],
+  );
+
+  // Reset tag filter back to 'all' if the active tag no longer has frames
+  useEffect(() => {
+    if (
+      activeTag !== 'all' &&
+      !availableTags.some((t) => t.name === activeTag && t.frames.length > 0)
+    ) {
+      setActiveTag('all');
+    }
+  }, [activeTag, availableTags]);
+
+  const activeTagEntry = useMemo(
+    () =>
+      activeTag === 'all'
+        ? null
+        : availableTags.find((t) => t.name === activeTag) ?? null,
+    [activeTag, availableTags],
+  );
+
+  const playbackSequence = useMemo(
+    () =>
+      activeTagEntry && activeTagEntry.frames.length > 0
+        ? activeTagEntry.frames
+        : enabledFrames,
+    [activeTagEntry, enabledFrames],
+  );
+
+  // Keep cursor/selectedFrameId aligned to playbackSequence
+  const activeSeqIdx = useMemo(() => {
+    if (playbackSequence.length === 0) return -1;
+    if (
+      playbackCursor >= 0 &&
+      playbackCursor < playbackSequence.length &&
+      (!selectedFrameId ||
+        playbackSequence[playbackCursor].id === selectedFrameId)
+    ) {
+      return playbackCursor;
+    }
     if (selectedFrameId) {
-      const found = enabledFrames.findIndex((f) => f.id === selectedFrameId);
+      const found = playbackSequence.findIndex((f) => f.id === selectedFrameId);
       if (found !== -1) return found;
     }
     return 0;
-  }, [enabledFrames, selectedFrameId]);
+  }, [playbackSequence, playbackCursor, selectedFrameId]);
 
   const activeFrame =
-    activeEnabledIdx >= 0 ? enabledFrames[activeEnabledIdx] : null;
+    activeSeqIdx >= 0 ? playbackSequence[activeSeqIdx] : null;
 
   useEffect(() => {
     if (activeFrame && activeFrame.id !== selectedFrameId) {
       setSelectedFrameId(activeFrame.id);
     }
-  }, [activeFrame, selectedFrameId]);
+    if (activeSeqIdx >= 0 && activeSeqIdx !== playbackCursor) {
+      setPlaybackCursor(activeSeqIdx);
+    }
+  }, [activeFrame, activeSeqIdx, playbackCursor, selectedFrameId]);
 
   // Pause playback automatically whenever a pending candidate arrives so the user can inspect it
   useEffect(() => {
     if (pendingCellRegen) {
       setIsPlaying(false);
+      setActiveTag('all');
       setSelectedFrameId(pendingCellRegen.frameId);
     }
   }, [pendingCellRegen]);
@@ -202,9 +275,9 @@ export function FrameDebugger({
   const clampedFps = clampFps(fps);
   const durationMs = fpsToDurationMs(clampedFps);
 
-  // Playback loop driven by shared live FPS (4–24) across enabled frames only
+  // Playback loop driven by shared live FPS (4–24) across active tag sequence or all enabled frames
   useEffect(() => {
-    if (!isPlaying || enabledFrames.length <= 1 || pendingCellRegen) return;
+    if (!isPlaying || playbackSequence.length <= 1 || pendingCellRegen) return;
     let rafId = 0;
     let lastTime = performance.now();
     let elapsed = 0;
@@ -217,11 +290,13 @@ export function FrameDebugger({
       if (elapsed >= stepMs) {
         const steps = Math.floor(elapsed / stepMs);
         elapsed -= steps * stepMs;
-        setSelectedFrameId((prevId) => {
-          const curIdx = enabledFrames.findIndex((f) => f.id === prevId);
-          const base = curIdx === -1 ? 0 : curIdx;
-          const nextIdx = (base + steps) % enabledFrames.length;
-          return enabledFrames[nextIdx]?.id ?? prevId;
+        setPlaybackCursor((prevCursor) => {
+          const nextIdx = (prevCursor + steps) % playbackSequence.length;
+          const nextFrame = playbackSequence[nextIdx];
+          if (nextFrame) {
+            setSelectedFrameId(nextFrame.id);
+          }
+          return nextIdx;
         });
       }
       rafId = window.requestAnimationFrame(tick);
@@ -229,7 +304,7 @@ export function FrameDebugger({
 
     rafId = window.requestAnimationFrame(tick);
     return () => window.cancelAnimationFrame(rafId);
-  }, [isPlaying, enabledFrames, clampedFps, pendingCellRegen]);
+  }, [isPlaying, playbackSequence, clampedFps, pendingCellRegen]);
 
   const selectFrameById = useCallback(
     (nextId: string) => {
@@ -237,20 +312,30 @@ export function FrameDebugger({
         onRejectPendingCell();
       }
       setIsPlaying(false);
+      const inSeq = playbackSequence.findIndex((f) => f.id === nextId);
+      if (inSeq !== -1) {
+        setPlaybackCursor(inSeq);
+      } else {
+        setActiveTag('all');
+        const allIdx = enabledFrames.findIndex((f) => f.id === nextId);
+        if (allIdx !== -1) setPlaybackCursor(allIdx);
+      }
       setSelectedFrameId(nextId);
     },
-    [onRejectPendingCell, pendingCellRegen],
+    [enabledFrames, onRejectPendingCell, pendingCellRegen, playbackSequence],
   );
 
   const handleStep = useCallback(
     (delta: -1 | 1) => {
-      if (enabledFrames.length === 0) return;
-      const base = activeEnabledIdx >= 0 ? activeEnabledIdx : 0;
+      if (playbackSequence.length === 0) return;
+      const base = activeSeqIdx >= 0 ? activeSeqIdx : 0;
       const nextIdx =
-        (base + delta + enabledFrames.length) % enabledFrames.length;
-      selectFrameById(enabledFrames[nextIdx].id);
+        (base + delta + playbackSequence.length) % playbackSequence.length;
+      setIsPlaying(false);
+      setPlaybackCursor(nextIdx);
+      setSelectedFrameId(playbackSequence[nextIdx].id);
     },
-    [activeEnabledIdx, enabledFrames, selectFrameById],
+    [activeSeqIdx, playbackSequence],
   );
 
   const isViewingPending = Boolean(
@@ -302,13 +387,14 @@ export function FrameDebugger({
       const effectiveOnionMode: OnionSkinMode =
         isViewingPending && onionSkinMode === 'off' ? 'prev' : onionSkinMode;
 
-      if (effectiveOnionMode !== 'off' && enabledFrames.length > 1) {
+      if (effectiveOnionMode !== 'off' && playbackSequence.length > 1) {
         if (!tintCanvasRef.current) {
           tintCanvasRef.current = document.createElement('canvas');
         }
         const prevIdx =
-          (activeEnabledIdx - 1 + enabledFrames.length) % enabledFrames.length;
-        const prevFrame = enabledFrames[prevIdx];
+          (activeSeqIdx - 1 + playbackSequence.length) %
+          playbackSequence.length;
+        const prevFrame = playbackSequence[prevIdx];
         const prevSrc = getFrameImageSource(prevFrame, renderMode);
         if (prevSrc.img && prevSrc.img.complete && prevSrc.img.naturalWidth > 0) {
           drawTintedGhost(
@@ -324,9 +410,9 @@ export function FrameDebugger({
         }
 
         if (effectiveOnionMode === 'prev-next') {
-          const nextIdx = (activeEnabledIdx + 1) % enabledFrames.length;
+          const nextIdx = (activeSeqIdx + 1) % playbackSequence.length;
           if (nextIdx !== prevIdx) {
-            const nextFrame = enabledFrames[nextIdx];
+            const nextFrame = playbackSequence[nextIdx];
             const nextSrc = getFrameImageSource(nextFrame, renderMode);
             if (
               nextSrc.img &&
@@ -404,10 +490,10 @@ export function FrameDebugger({
     ctx.restore();
   }, [
     actionLabel,
-    activeEnabledIdx,
+    activeSeqIdx,
     activeFrame,
     backdrop,
-    enabledFrames,
+    playbackSequence,
     isViewingPending,
     onionSkinMode,
     pendingCellRegen,
@@ -446,11 +532,11 @@ export function FrameDebugger({
 
         <div className="debugger-top-left">
           <span className={`debugger-pill ${isDark ? 'is-dark' : ''}`}>
-            {enabledFrames.length > 0
-              ? `${activeEnabledIdx + 1} / ${enabledFrames.length} · ${activeLabel}${isViewingPending ? ' (Pending)' : ''}`
+            {playbackSequence.length > 0
+              ? `${activeSeqIdx + 1} / ${playbackSequence.length} · ${activeLabel}${activeTag !== 'all' ? ` [${activeTag}]` : ''}${isViewingPending ? ' (Pending)' : ''}`
               : 'No active frames'}
           </span>
-          {(onionSkinMode !== 'off' || isViewingPending) && enabledFrames.length > 1 && (
+          {(onionSkinMode !== 'off' || isViewingPending) && playbackSequence.length > 1 && (
             <span className={`debugger-onion-legend ${isDark ? 'is-dark' : ''}`}>
               <span className="onion-dot onion-dot-prev" aria-hidden="true" />
               Prev
@@ -535,13 +621,72 @@ export function FrameDebugger({
         </div>
       )}
 
-      {/* Transport + FPS + Onion Skin controls */}
+      {/* Animation Tag Filter + Undo/Redo Bar */}
+      <div className="debugger-tag-bar">
+        <div
+          className="debugger-tag-pills"
+          role="group"
+          aria-label="Filter playback by animation tag"
+        >
+          <button
+            type="button"
+            className={`debugger-tag-pill ${activeTag === 'all' ? 'is-active' : ''}`}
+            aria-pressed={activeTag === 'all'}
+            onClick={() => {
+              setActiveTag('all');
+              setPlaybackCursor(0);
+            }}
+          >
+            All ({enabledFrames.length})
+          </button>
+          {availableTags.map((tag) => (
+            <button
+              key={tag.name}
+              type="button"
+              className={`debugger-tag-pill ${activeTag === tag.name ? 'is-active' : ''}`}
+              aria-pressed={activeTag === tag.name}
+              onClick={() => {
+                setActiveTag(tag.name);
+                setPlaybackCursor(0);
+                if (tag.frames[0]) {
+                  setSelectedFrameId(tag.frames[0].id);
+                }
+              }}
+            >
+              {tag.name} ({tag.count})
+            </button>
+          ))}
+        </div>
+
+        <div className="debugger-history-actions" role="group" aria-label="Edit history">
+          <button
+            type="button"
+            className="btn btn-ghost debugger-touch-btn debugger-history-btn"
+            disabled={!canUndo || isBusy}
+            title="Undo frame toggle, nudge, or pixel edit (Ctrl/Cmd+Z)"
+            onClick={onUndo}
+          >
+            ↶ Undo
+          </button>
+          <button
+            type="button"
+            className="btn btn-ghost debugger-touch-btn debugger-history-btn"
+            disabled={!canRedo || isBusy}
+            title="Redo frame edit (Ctrl/Cmd+Shift+Z)"
+            onClick={onRedo}
+          >
+            ↷ Redo
+          </button>
+        </div>
+      </div>
+
+      {/* Transport + FPS + Onion Skin Controls */}
       <div className="debugger-controls-grid">
         <div className="debugger-transport-row" role="group" aria-label="Playback transport">
           <button
             type="button"
             className="btn btn-secondary debugger-touch-btn"
-            disabled={enabledFrames.length <= 1}
+            disabled={playbackSequence.length <= 1}
             aria-label="Previous frame"
             onClick={() => handleStep(-1)}
           >
@@ -550,7 +695,7 @@ export function FrameDebugger({
           <button
             type="button"
             className={`btn debugger-touch-btn ${isPlaying ? 'btn-primary' : 'btn-secondary'}`}
-            disabled={enabledFrames.length <= 1 || Boolean(pendingCellRegen)}
+            disabled={playbackSequence.length <= 1 || Boolean(pendingCellRegen)}
             aria-pressed={isPlaying}
             aria-label={isPlaying ? 'Pause playback' : 'Play animation'}
             onClick={() => setIsPlaying((p) => !p)}
@@ -560,7 +705,7 @@ export function FrameDebugger({
           <button
             type="button"
             className="btn btn-secondary debugger-touch-btn"
-            disabled={enabledFrames.length <= 1}
+            disabled={playbackSequence.length <= 1}
             aria-label="Next frame"
             onClick={() => handleStep(1)}
           >
@@ -617,7 +762,7 @@ export function FrameDebugger({
         </div>
       </div>
 
-      {/* Dual-Reference Single Cell Regen Action Bar */}
+      {/* Dual-Reference Single Cell Regen + Per-Frame Alignment Nudge Bar */}
       {activeFrame && activeManifest && (
         <div className="debugger-regen-row">
           <div className="debugger-regen-meta">
@@ -626,30 +771,104 @@ export function FrameDebugger({
               Dual-reference regen passes your character input + current sheet for an isolated 1:1 cell
             </small>
           </div>
-          <button
-            type="button"
-            className="btn btn-secondary debugger-touch-btn debugger-regen-btn"
-            disabled={!canRegenSelectedCell}
-            onClick={() => {
-              if (pendingCellRegen) {
-                onRejectPendingCell();
-              }
-              onRegenerateCell(activeManifest.cellIndex, activeFrame.id);
-            }}
-          >
-            {isRegeneratingCell ? (
-              <>
-                <span className="spinner spinner-dark" aria-hidden="true" />
-                <span>Regenerating cell...</span>
-              </>
-            ) : retryCountdownSec > 0 ? (
-              <span>Retry in {retryCountdownSec}s</span>
-            ) : (
-              <span>
-                Regenerate {activeLabel} ({CELL_REGEN_CALL_COUNT} call)
-              </span>
+          <div className="debugger-regen-actions">
+            {onOpenPixelEditorForFrame && (
+              <button
+                type="button"
+                className="btn btn-secondary debugger-touch-btn"
+                disabled={isBusy}
+                onClick={() => onOpenPixelEditorForFrame(activeFrame.id)}
+              >
+                Edit Pixels
+              </button>
             )}
-          </button>
+            <button
+              type="button"
+              className="btn btn-secondary debugger-touch-btn debugger-regen-btn"
+              disabled={!canRegenSelectedCell}
+              onClick={() => {
+                if (pendingCellRegen) {
+                  onRejectPendingCell();
+                }
+                onRegenerateCell(activeManifest.cellIndex, activeFrame.id);
+              }}
+            >
+              {isRegeneratingCell ? (
+                <>
+                  <span className="spinner spinner-dark" aria-hidden="true" />
+                  <span>Regenerating cell...</span>
+                </>
+              ) : retryCountdownSec > 0 ? (
+                <span>Retry in {retryCountdownSec}s</span>
+              ) : (
+                <span>
+                  Regenerate {activeLabel} ({CELL_REGEN_CALL_COUNT} call)
+                </span>
+              )}
+            </button>
+          </div>
+        </div>
+      )}
+
+      {activeFrame && (
+        <div className="debugger-nudge-row" role="group" aria-label="Per-frame alignment nudge">
+          <div className="debugger-nudge-meta">
+            <strong>Frame Nudge · {activeLabel}</strong>
+            <small>
+              Offset X: {(activeFrame.offsetX ?? 0) >= 0 ? `+${activeFrame.offsetX ?? 0}` : activeFrame.offsetX}px · Y:{' '}
+              {(activeFrame.offsetY ?? 0) >= 0 ? `+${activeFrame.offsetY ?? 0}` : activeFrame.offsetY}px (applies live to stage &amp; exports)
+            </small>
+          </div>
+          <div className="debugger-nudge-controls">
+            <button
+              type="button"
+              className="btn btn-secondary debugger-nudge-btn"
+              disabled={isBusy}
+              aria-label={`Nudge ${activeLabel} left 1 pixel`}
+              onClick={() => onNudgeFrame(activeFrame.id, -1, 0)}
+            >
+              ←
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary debugger-nudge-btn"
+              disabled={isBusy}
+              aria-label={`Nudge ${activeLabel} up 1 pixel`}
+              onClick={() => onNudgeFrame(activeFrame.id, 0, -1)}
+            >
+              ↑
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary debugger-nudge-btn"
+              disabled={isBusy}
+              aria-label={`Nudge ${activeLabel} down 1 pixel`}
+              onClick={() => onNudgeFrame(activeFrame.id, 0, 1)}
+            >
+              ↓
+            </button>
+            <button
+              type="button"
+              className="btn btn-secondary debugger-nudge-btn"
+              disabled={isBusy}
+              aria-label={`Nudge ${activeLabel} right 1 pixel`}
+              onClick={() => onNudgeFrame(activeFrame.id, 1, 0)}
+            >
+              →
+            </button>
+            <button
+              type="button"
+              className="btn btn-ghost debugger-touch-btn"
+              disabled={
+                isBusy ||
+                ((activeFrame.offsetX ?? 0) === 0 &&
+                  (activeFrame.offsetY ?? 0) === 0)
+              }
+              onClick={() => onResetFrameOffset(activeFrame.id)}
+            >
+              Reset
+            </button>
+          </div>
         </div>
       )}
 
@@ -717,12 +936,16 @@ export function FrameDebugger({
                   : activeLayer?.url;
             const isSelected = activeFrame?.id === frame.id;
             const isLastEnabled = isFrameLastEnabled(frames, frame.id);
+            const inActiveTag =
+              !activeTagEntry || activeTagEntry.frameIds.has(frame.id);
+            const hasOffset =
+              (frame.offsetX ?? 0) !== 0 || (frame.offsetY ?? 0) !== 0;
 
             return (
               <div
                 key={frame.id}
                 role="listitem"
-                className={`debugger-frame-card ${isSelected ? 'is-selected' : ''} ${!frame.enabled ? 'is-disabled' : ''} ${hasPendingForCard ? 'is-pending-regen' : ''}`}
+                className={`debugger-frame-card ${isSelected ? 'is-selected' : ''} ${!frame.enabled ? 'is-disabled' : ''} ${!inActiveTag && frame.enabled ? 'is-outside-tag' : ''} ${hasPendingForCard ? 'is-pending-regen' : ''}`}
               >
                 <button
                   type="button"
@@ -753,6 +976,9 @@ export function FrameDebugger({
                     <span className="debugger-frame-idx">
                       #{frame.index + 1}
                       {hasPendingForCard ? ' · New' : ''}
+                      {hasOffset
+                        ? ` · ${frame.offsetX ?? 0},${frame.offsetY ?? 0}`
+                        : ''}
                     </span>
                     <span className="frame-label">{label}</span>
                   </div>

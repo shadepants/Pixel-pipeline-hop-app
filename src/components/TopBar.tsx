@@ -1,13 +1,25 @@
 interface TopBarProps {
   hasCharacter: boolean;
+  hasAnySprite: boolean;
+  savedCount: number;
+  isSavingProject: boolean;
+  saveStatusLabel?: string | null;
   onReturnHome: () => void;
+  onOpenLibrary: () => void;
+  onQuickSaveProject: () => void;
   onOpenExamples: () => void;
   onOpenGuide: () => void;
 }
 
 export function TopBar({
   hasCharacter,
+  hasAnySprite,
+  savedCount,
+  isSavingProject,
+  saveStatusLabel,
   onReturnHome,
+  onOpenLibrary,
+  onQuickSaveProject,
   onOpenExamples,
   onOpenGuide,
 }: TopBarProps) {
@@ -76,6 +88,85 @@ export function TopBar({
         </div>
 
         <div className="topbar-actions">
+          {hasCharacter && hasAnySprite && (
+            <button
+              type="button"
+              className="btn btn-secondary topbar-save-btn"
+              disabled={isSavingProject}
+              title="Save current sprite project to local browser library"
+              onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                e.currentTarget.blur();
+                onQuickSaveProject();
+              }}
+            >
+              <svg
+                className="topbar-btn-icon"
+                width="15"
+                height="15"
+                viewBox="0 0 16 16"
+                fill="none"
+                aria-hidden="true"
+              >
+                <path
+                  d="M3 2.5H11L13.5 5V13.5H3V2.5Z"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+                <path
+                  d="M5.5 2.5V6H10.5V2.5"
+                  stroke="currentColor"
+                  strokeWidth="1.35"
+                  strokeLinejoin="round"
+                />
+                <rect
+                  x="5.5"
+                  y="9"
+                  width="5"
+                  height="4.5"
+                  stroke="currentColor"
+                  strokeWidth="1.25"
+                />
+              </svg>
+              <span>
+                {isSavingProject
+                  ? 'Saving…'
+                  : saveStatusLabel || 'Save'}
+              </span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            className="btn btn-ghost topbar-library-btn"
+            onClick={(e: { currentTarget: HTMLButtonElement }) => {
+              e.currentTarget.blur();
+              onOpenLibrary();
+            }}
+          >
+            <svg
+              className="topbar-btn-icon"
+              width="15"
+              height="15"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M2.5 3.5H6.2L7.6 5H13.5V12.5H2.5V3.5Z"
+                stroke="currentColor"
+                strokeWidth="1.35"
+                strokeLinejoin="round"
+              />
+            </svg>
+            <span>Library</span>
+            {savedCount > 0 && (
+              <span className="topbar-count-pill" aria-label={`${savedCount} saved projects`}>
+                {savedCount}
+              </span>
+            )}
+          </button>
+
           <button
             type="button"
             className="btn btn-ghost"

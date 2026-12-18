@@ -2,11 +2,9 @@ import {
   createEmptyFourFrameStore,
   getActiveFrameLayer,
   getFrameDisplayLabel,
-  isLegacyFrameKey,
 } from '../lib/frameStore.ts';
 import type {
   SpriteFrameItem,
-  SpriteFrameKey,
   StageBackdrop,
   StageRenderMode,
 } from '../types.ts';
@@ -19,9 +17,9 @@ interface SpriteStripProps {
   actionLabel: string;
   pendingFrames: ReadonlySet<string>;
   isBusy: boolean;
-  onPreviewFrame: (frame: SpriteFrameKey) => void;
-  onRegenerateFrame: (frame: SpriteFrameKey) => void;
-  onEditFrame: (frame: SpriteFrameKey) => void;
+  onPreviewFrame: (frameKey: string) => void;
+  onRegenerateFrame: (frame: SpriteFrameItem) => void;
+  onEditFrame: (frameId: string) => void;
   stripContainerRef: { current: HTMLDivElement | null };
 }
 
@@ -52,31 +50,32 @@ export function SpriteStrip({
         data-grid-count={displayItems.length}
       >
         {displayItems.map((item) => {
-          const legacyKey = isLegacyFrameKey(String(item.key))
-            ? (item.key as SpriteFrameKey)
-            : null;
-          const isPending = pendingFrames.has(String(item.key));
+          const frameKey = String(item.key);
+          const isPending = pendingFrames.has(frameKey);
           const label = getFrameDisplayLabel(item, actionLabel);
           const activeLayer = getActiveFrameLayer(item, true);
           const clickable =
-            Boolean(activeLayer?.url) &&
-            !isPending &&
-            item.enabled &&
-            Boolean(legacyKey);
+            Boolean(activeLayer?.url) && !isPending && item.enabled;
           const displaySrc =
             renderMode === 'normals' && item.normal?.url
               ? item.normal.url
               : renderMode === 'alpha' && item.alpha?.url
                 ? item.alpha.url
                 : activeLayer?.url;
+          const ox = item.offsetX ?? 0;
+          const oy = item.offsetY ?? 0;
+          const hasOffset = ox !== 0 || oy !== 0;
 
           return (
             <div
               key={item.id}
               className={`frame-cell ${clickable ? 'is-clickable' : ''} ${!item.enabled ? 'is-disabled-frame' : ''}`}
-              data-frame={item.key}
+              data-frame={frameKey}
               data-active={
-                item.role === 'idle' && activeLayer?.url && item.enabled
+                item.role === 'idle' &&
+                item.index === 0 &&
+                activeLayer?.url &&
+                item.enabled
                   ? 'true'
                   : 'false'
               }
@@ -87,17 +86,17 @@ export function SpriteStrip({
                 target: EventTarget;
                 currentTarget: HTMLDivElement;
               }) => {
-                if (!clickable || !legacyKey) return;
+                if (!clickable) return;
                 if ((e.target as HTMLElement).closest('.frame-action-btn'))
                   return;
                 e.currentTarget.blur();
-                onPreviewFrame(legacyKey);
+                onPreviewFrame(frameKey);
               }}
               onKeyDown={(e: { key: string; preventDefault: () => void }) => {
-                if (!clickable || !legacyKey) return;
+                if (!clickable) return;
                 if (e.key === 'Enter' || e.key === ' ') {
                   e.preventDefault();
-                  onPreviewFrame(legacyKey);
+                  onPreviewFrame(frameKey);
                 }
               }}
             >
@@ -120,7 +119,7 @@ export function SpriteStrip({
                   <div className="frame-placeholder" />
                 )}
 
-                {!isPending && activeLayer?.url && legacyKey && (
+                {!isPending && activeLayer?.url && (
                   <div className="frame-overlay-actions">
                     {pipelineEnabled && (
                       <button
@@ -135,7 +134,7 @@ export function SpriteStrip({
                         }) => {
                           e.stopPropagation();
                           e.currentTarget.blur();
-                          onEditFrame(legacyKey);
+                          onEditFrame(item.id);
                         }}
                       >
                         <svg
@@ -166,7 +165,7 @@ export function SpriteStrip({
                       }) => {
                         e.stopPropagation();
                         e.currentTarget.blur();
-                        onRegenerateFrame(legacyKey);
+                        onRegenerateFrame(item);
                       }}
                     >
                       <svg
@@ -200,6 +199,10 @@ export function SpriteStrip({
                   <span className="frame-state">Drawing</span>
                 ) : !item.enabled ? (
                   <span className="frame-state frame-state-off">Off</span>
+                ) : hasOffset ? (
+                  <span className="frame-res" title={`Offset X:${ox} Y:${oy}`}>
+                    {ox >= 0 ? `+${ox}` : ox},{oy >= 0 ? `+${oy}` : oy}
+                  </span>
                 ) : activeLayer?.isPixelArt ? (
                   <span className="frame-res">
                     {activeLayer.width}×{activeLayer.height}

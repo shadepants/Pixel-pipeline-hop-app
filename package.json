@@ -11,7 +11,7 @@
     "clean": "rm -rf dist build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --test tests/spriteHop.test.mjs && node --test tests/pixelPipeline.test.mjs && node --test tests/phase2FrameStore.test.mjs && tsx --test tests/phase3SheetAndEditor.test.mjs && tsx --test tests/phase4GridsAndExport.test.mjs && tsx --test tests/serverSecurity.test.mjs"
+    "test": "node --test tests/spriteHop.test.mjs && node --test tests/pixelPipeline.test.mjs && node --test tests/phase2FrameStore.test.mjs && tsx --test tests/phase3SheetAndEditor.test.mjs && tsx --test tests/phase4GridsAndExport.test.mjs && tsx --test tests/phase5ParityAndLibrary.test.mjs && tsx --test tests/serverSecurity.test.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^6.1.1",

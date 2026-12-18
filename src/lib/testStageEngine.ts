@@ -28,9 +28,12 @@ const WALK_SEQUENCE: readonly SpriteFrameKey[] = [
   'idle',
 ];
 
+export type StageOneShotKind = 'action' | 'jump-arc' | 'hurt' | 'victory';
+
 export interface TestStageCallbacks {
-  onActiveFrameChange?: (frame: SpriteFrameKey) => void;
+  onActiveFrameChange?: (frame: string) => void;
   onAutoWalkChange?: (walking: boolean) => void;
+  onSprintChange?: (sprinting: boolean) => void;
 }
 
 interface FloorMetrics {
@@ -110,9 +113,11 @@ export class TestStageEngine {
   private vy = 0;
   private facing: 1 | -1 = 1;
   private walkPhase = 0;
+  private idlePhase = 0;
 
-  // Action animation state
+  // One-shot animation state (action, 3-phase jump->fall->land, hurt, victory)
   private actionActive = false;
+  private oneShotKind: StageOneShotKind = 'action';
   private actionElapsed = 0;
   private actionDuration = 0.54;
   private hopZ = 0;
@@ -122,12 +127,13 @@ export class TestStageEngine {
   private scaleY = 1;
   private scaleYVel = 0;
 
-  // Auto-walk patrol & preview pose hold
+  // Auto-walk patrol, sprint toggle & preview pose hold
   private autoWalk = false;
+  private sprintToggle = false;
   private autoWalkPhase = 0;
   private autoWalkDir: 1 | -1 = 1;
-  private previewHold: { frame: SpriteFrameKey; timer: number } | null = null;
-  private activeFrame: SpriteFrameKey = 'idle';
+  private previewHold: { frame: string; timer: number } | null = null;
+  private activeFrame: string = 'idle';
 
   // Pointer & keyboard input
   private keysHeld = new Set<string>();
@@ -263,9 +269,64 @@ export class TestStageEngine {
     this.callbacks.onAutoWalkChange?.(enabled);
   }
 
+  setSprintMode(enabled: boolean): void {
+    if (this.sprintToggle === enabled) return;
+    this.sprintToggle = enabled;
+    this.callbacks.onSprintChange?.(enabled);
+  }
+
+  private isSprinting(hasRunFrames: boolean): boolean {
+    if (!hasRunFrames) return false;
+    return (
+      this.sprintToggle ||
+      this.keysHeld.has('ShiftLeft') ||
+      this.keysHeld.has('ShiftRight')
+    );
+  }
+
+  triggerJump(): void {
+    const resolved = resolveStagePlaybackFrames(this.frames);
+    if (!resolved.hasJumpArc) {
+      this.triggerAction();
+      return;
+    }
+    this.previewHold = null;
+    this.actionActive = true;
+    this.oneShotKind = 'jump-arc';
+    this.actionElapsed = 0;
+    this.actionDuration = 0.72;
+    this.scaleY = 0.86;
+    this.scaleYVel = 5.0;
+  }
+
+  triggerHurt(): void {
+    const resolved = resolveStagePlaybackFrames(this.frames);
+    if (!resolved.hasHurtFrame) return;
+    this.previewHold = null;
+    this.actionActive = true;
+    this.oneShotKind = 'hurt';
+    this.actionElapsed = 0;
+    this.actionDuration = 0.46;
+    this.scaleY = 0.9;
+    this.scaleYVel = 2.8;
+  }
+
+  triggerVictory(): void {
+    const resolved = resolveStagePlaybackFrames(this.frames);
+    if (!resolved.hasVictoryFrame) return;
+    this.previewHold = null;
+    this.actionActive = true;
+    this.oneShotKind = 'victory';
+    this.actionElapsed = 0;
+    this.actionDuration = 0.76;
+    this.scaleY = 1.1;
+    this.scaleYVel = 2.2;
+  }
+
   triggerAction(): void {
     this.previewHold = null;
     this.actionActive = true;
+    this.oneShotKind = 'action';
     this.actionElapsed = 0;
 
     if (this.actionMotion === 'jump') {
@@ -283,8 +344,25 @@ export class TestStageEngine {
     }
   }
 
-  previewFrame(frame: SpriteFrameKey): void {
-    if (frame === 'jump') {
+  previewFrame(frame: string): void {
+    const resolved = resolveStagePlaybackFrames(this.frames);
+    if (frame === 'jump' && !resolved.hasJumpArc) {
+      this.triggerAction();
+      return;
+    }
+    if (frame === 'jump' && resolved.hasJumpArc) {
+      this.triggerJump();
+      return;
+    }
+    if (frame === 'hurt' && resolved.hasHurtFrame) {
+      this.triggerHurt();
+      return;
+    }
+    if (frame === 'victory' && resolved.hasVictoryFrame) {
+      this.triggerVictory();
+      return;
+    }
+    if (frame === 'action') {
       this.triggerAction();
       return;
     }
@@ -296,11 +374,11 @@ export class TestStageEngine {
     this.hopZ = 0;
     this.spinAngle = 0;
 
-    if (frame === 'idle') {
+    if (frame === 'idle' || frame === 'idle1') {
       this.previewHold = null;
       this.scaleY = 0.96;
       this.scaleYVel = 1.8;
-      this.notifyActiveFrame('idle', true);
+      this.notifyActiveFrame(frame, true);
       return;
     }
 
@@ -421,6 +499,11 @@ export class TestStageEngine {
       code === 'KeyW' ||
       code === 'KeyS';
 
+    if (code === 'ShiftLeft' || code === 'ShiftRight') {
+      this.keysHeld.add(code);
+      return;
+    }
+
     if (isMove) {
       e.preventDefault();
       this.keysHeld.add(code);
@@ -437,7 +520,34 @@ export class TestStageEngine {
       }
       e.preventDefault();
       if (!e.repeat) {
-        this.triggerAction();
+        const resolved = resolveStagePlaybackFrames(this.frames);
+        if (resolved.hasJumpArc) {
+          this.triggerJump();
+        } else {
+          this.triggerAction();
+        }
+      }
+      return;
+    }
+
+    if (!e.repeat && code === 'KeyE') {
+      e.preventDefault();
+      this.triggerAction();
+      return;
+    }
+    if (!e.repeat && code === 'KeyH') {
+      const resolved = resolveStagePlaybackFrames(this.frames);
+      if (resolved.hasHurtFrame) {
+        e.preventDefault();
+        this.triggerHurt();
+      }
+      return;
+    }
+    if (!e.repeat && code === 'KeyV') {
+      const resolved = resolveStagePlaybackFrames(this.frames);
+      if (resolved.hasVictoryFrame) {
+        e.preventDefault();
+        this.triggerVictory();
       }
     }
   };
@@ -536,12 +646,45 @@ export class TestStageEngine {
     this.scaleYVel += accel * dt;
     this.scaleY = clamp(this.scaleY + this.scaleYVel * dt, 0.82, 1.18);
 
-    // Step active action
+    // Step active one-shot (3-phase jump arc, hurt recoil, victory hop, or action)
     if (this.actionActive) {
       this.actionElapsed += dt;
       const t = clamp(this.actionElapsed / this.actionDuration, 0, 1);
 
-      if (this.actionMotion === 'jump') {
+      if (this.oneShotKind === 'jump-arc') {
+        const maxJump = Math.min(92, Math.max(58, this.cssH * 0.2));
+        const airEnd = 0.82;
+        if (t < airEnd) {
+          const u = t / airEnd;
+          this.hopZ = 4 * u * (1 - u) * maxJump;
+        } else {
+          // Grounded landing squash window showing `land` frame
+          if (this.hopZ > 0) {
+            this.scaleY = 0.87;
+            this.scaleYVel = 2.6;
+          }
+          this.hopZ = 0;
+        }
+        this.spinAngle = 0;
+        if (t >= 1) {
+          this.actionActive = false;
+          this.hopZ = 0;
+        }
+      } else if (this.oneShotKind === 'hurt') {
+        this.spinAngle = 0;
+        this.hopZ = Math.sin(t * Math.PI) * 14;
+        if (t >= 1) {
+          this.actionActive = false;
+          this.hopZ = 0;
+        }
+      } else if (this.oneShotKind === 'victory') {
+        this.spinAngle = 0;
+        this.hopZ = Math.abs(Math.sin(t * Math.PI * 2)) * 22 * (1 - t * 0.35);
+        if (t >= 1) {
+          this.actionActive = false;
+          this.hopZ = 0;
+        }
+      } else if (this.actionMotion === 'jump') {
         const maxJump = Math.min(84, Math.max(52, this.cssH * 0.18));
         this.hopZ = 4 * t * (1 - t) * maxJump;
         this.spinAngle = 0;
@@ -604,12 +747,16 @@ export class TestStageEngine {
 
     let moving = false;
 
+    const resolvedForStep = resolveStagePlaybackFrames(this.frames);
+    const sprinting = this.isSprinting(resolvedForStep.hasRunFrames);
+    const speedMultiplier = sprinting ? 1.52 : 1;
+
     if (dirX !== 0 || dirY !== 0) {
       moving = true;
       const len = Math.hypot(dirX, dirY) || 1;
       const sx = dirX / len;
       const sy = dirY / len;
-      const speedPx = 225;
+      const speedPx = 225 * speedMultiplier;
 
       if (this.view === 'platformer') {
         const halfSpan = Math.max(60, (m.maxX - m.minX) * 0.5);
@@ -711,47 +858,90 @@ export class TestStageEngine {
         ? 0
         : clamp(this.ny + this.vy * dt, -limit, limit);
 
-    // Advance walk cycle using live shared FPS (default 8)
+    // Advance walk/run & idle breathing cycles using live shared FPS
     if (moving) {
-      this.walkPhase += dt * this.fps;
+      this.walkPhase += dt * this.fps * (sprinting ? 1.25 : 1);
+      this.idlePhase = 0;
     } else {
       this.walkPhase = 0;
+      this.idlePhase += dt * Math.max(2, this.fps * 0.35);
     }
 
-    // Resolve active sprite frame safely against enabled frames
-    let nextFrame: SpriteFrameKey = 'idle';
-    const resolved = resolveStagePlaybackFrames(this.frames);
-    if (resolved.enabled.length > 0) {
-      let chosenItem: SpriteFrameItem | null = resolved.idleFrame;
-      if (this.actionActive) {
-        chosenItem = resolved.actionFrame;
-      } else if (this.previewHold) {
-        const match = resolved.enabled.find(
-          (f) => f.key === this.previewHold!.frame,
-        );
-        chosenItem = match ?? resolved.idleFrame;
-      } else if (moving && resolved.walkCycle.length > 0) {
-        const idx = Math.floor(this.walkPhase) % resolved.walkCycle.length;
-        chosenItem = resolved.walkCycle[idx] ?? resolved.idleFrame;
-      }
-      if (chosenItem && isLegacyFrameKey(String(chosenItem.key))) {
-        nextFrame = chosenItem.key as SpriteFrameKey;
-      }
-    } else {
-      if (this.actionActive) {
-        nextFrame = 'jump';
-      } else if (this.previewHold) {
-        nextFrame = this.previewHold.frame;
-      } else if (moving) {
-        const idx = Math.floor(this.walkPhase) % WALK_SEQUENCE.length;
-        nextFrame = WALK_SEQUENCE[idx];
-      }
+    // Resolve active sprite frame safely against enabled frames (2×2, 3×3, 4×4)
+    const activeItem = this.resolveCurrentItem(resolvedForStep, moving, sprinting);
+    let nextFrame: string = 'idle';
+    if (activeItem) {
+      nextFrame = String(activeItem.key);
+    } else if (this.actionActive) {
+      nextFrame = 'jump';
+    } else if (this.previewHold) {
+      nextFrame = this.previewHold.frame;
+    } else if (moving) {
+      const idx = Math.floor(this.walkPhase) % WALK_SEQUENCE.length;
+      nextFrame = WALK_SEQUENCE[idx];
     }
 
     this.notifyActiveFrame(nextFrame, false);
   }
 
-  private notifyActiveFrame(frame: SpriteFrameKey, force: boolean): void {
+  private resolveCurrentItem(
+    resolved: ReturnType<typeof resolveStagePlaybackFrames>,
+    moving: boolean,
+    sprinting: boolean,
+  ): SpriteFrameItem | null {
+    if (resolved.enabled.length === 0) return null;
+
+    if (this.actionActive) {
+      if (this.oneShotKind === 'jump-arc') {
+        const t = clamp(this.actionElapsed / Math.max(0.01, this.actionDuration), 0, 1);
+        if (t < 0.44) {
+          return resolved.jumpFrame ?? resolved.actionFrame ?? resolved.idleFrame;
+        }
+        if (t < 0.82) {
+          return (
+            resolved.fallFrame ??
+            resolved.jumpFrame ??
+            resolved.actionFrame ??
+            resolved.idleFrame
+          );
+        }
+        return resolved.landFrame ?? resolved.idleFrame;
+      }
+      if (this.oneShotKind === 'hurt') {
+        return resolved.hurtFrame ?? resolved.idleFrame;
+      }
+      if (this.oneShotKind === 'victory') {
+        return resolved.victoryFrame ?? resolved.actionFrame ?? resolved.idleFrame;
+      }
+      return resolved.actionFrame ?? resolved.idleFrame;
+    }
+
+    if (this.previewHold) {
+      const match = resolved.enabled.find(
+        (f) => String(f.key) === this.previewHold!.frame,
+      );
+      return match ?? resolved.idleFrame;
+    }
+
+    if (moving) {
+      const cycle =
+        sprinting && resolved.hasRunFrames
+          ? resolved.runCycle
+          : resolved.walkCycle;
+      if (cycle.length > 0) {
+        const idx = Math.floor(this.walkPhase) % cycle.length;
+        return cycle[idx] ?? resolved.idleFrame;
+      }
+    }
+
+    if (resolved.idleCycle.length > 1) {
+      const idx = Math.floor(this.idlePhase) % resolved.idleCycle.length;
+      return resolved.idleCycle[idx] ?? resolved.idleFrame;
+    }
+    return resolved.idleFrame;
+  }
+
+  private notifyActiveFrame(frame: string, force: boolean): void {
     if (force || frame !== this.activeFrame) {
       this.activeFrame = frame;
       this.callbacks.onActiveFrameChange?.(frame);
@@ -1005,26 +1195,16 @@ export class TestStageEngine {
 
   private renderSprite(ctx: CanvasRenderingContext2D, m: FloorMetrics): void {
     const resolved = resolveStagePlaybackFrames(this.frames);
-    let activeItem: SpriteFrameItem | null = null;
-
-    if (resolved.enabled.length > 0) {
-      if (this.actionActive) {
-        activeItem = resolved.actionFrame;
-      } else if (this.previewHold) {
-        activeItem =
-          resolved.enabled.find((f) => f.key === this.previewHold!.frame) ??
-          resolved.idleFrame;
-      } else if (Math.hypot(this.vx, this.vy) > 0.04 && resolved.walkCycle.length > 0) {
-        const idx = Math.floor(this.walkPhase) % resolved.walkCycle.length;
-        activeItem = resolved.walkCycle[idx] ?? resolved.idleFrame;
-      } else {
-        activeItem = resolved.idleFrame;
-      }
-    }
+    const isMovingNow = Math.hypot(this.vx, this.vy) > 0.04;
+    const sprinting = this.isSprinting(resolved.hasRunFrames);
+    const activeItem = this.resolveCurrentItem(resolved, isMovingNow, sprinting);
 
     const activeLayer = activeItem ? getActiveFrameLayer(activeItem, true) : null;
+    const legacyKey: SpriteFrameKey = isLegacyFrameKey(this.activeFrame)
+      ? this.activeFrame
+      : 'idle';
     const legacyAsset = !activeItem
-      ? this.sprites[this.activeFrame] ?? this.sprites.idle
+      ? this.sprites[legacyKey] ?? this.sprites.idle
       : undefined;
 
     const img = activeLayer?.image ?? legacyAsset?.image;
@@ -1106,9 +1286,11 @@ export class TestStageEngine {
           : -0.08
         : spinScaleX;
 
-    const isJumpFrame =
-      (activeItem ? activeItem.role === 'action' : this.activeFrame === 'jump') &&
-      this.actionMotion === 'jump';
+    const isJumpFrame = activeItem
+      ? activeItem.role === 'jump' ||
+        activeItem.role === 'fall' ||
+        (activeItem.role === 'action' && this.actionMotion === 'jump')
+      : this.activeFrame === 'jump' && this.actionMotion === 'jump';
     const footPivot = this.pivotNormalize
       ? isJumpFrame
         ? FOOT_PIVOT_JUMP

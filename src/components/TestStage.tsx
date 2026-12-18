@@ -1,20 +1,25 @@
 import { useEffect, useImperativeHandle, useRef, useState } from 'react';
-import { getEnabledLoadedFrames } from '../lib/frameStore.ts';
+import {
+  getEnabledLoadedFrames,
+  resolveStagePlaybackFrames,
+} from '../lib/frameStore.ts';
 import { classifyActionMotion } from '../lib/prompts.ts';
 import { TestStageEngine } from '../lib/testStageEngine.ts';
 import type {
   GameView,
   SourceInput,
   SpriteFrameItem,
-  SpriteFrameKey,
   SpriteSet,
   StageBackdrop,
   StageRenderMode,
 } from '../types.ts';
 
 export interface TestStageHandle {
-  previewFrame: (frame: SpriteFrameKey) => void;
+  previewFrame: (frame: string) => void;
   triggerAction: () => void;
+  triggerJump: () => void;
+  triggerHurt: () => void;
+  triggerVictory: () => void;
 }
 
 interface TestStageProps {
@@ -35,7 +40,7 @@ interface TestStageProps {
   onChangeRenderMode: (mode: StageRenderMode) => void;
   onGenerate: () => void;
   onPixelizeDirect: () => void;
-  onActiveFrameChange?: (frame: SpriteFrameKey) => void;
+  onActiveFrameChange?: (frame: string) => void;
   stageHandleRef?: { current: TestStageHandle | null };
 }
 
@@ -75,14 +80,16 @@ export function TestStage({
 }: TestStageProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<TestStageEngine | null>(null);
-  const frameCallbackRef = useRef<((frame: SpriteFrameKey) => void) | undefined>(
+  const frameCallbackRef = useRef<((frame: string) => void) | undefined>(
     onActiveFrameChange,
   );
   frameCallbackRef.current = onActiveFrameChange;
 
   const [autoWalk, setAutoWalk] = useState(false);
+  const [sprintOn, setSprintOn] = useState(false);
 
   const enabledLoaded = getEnabledLoadedFrames(frames);
+  const stageCapabilities = resolveStagePlaybackFrames(frames);
   const hasAnySprite = enabledLoaded.length > 0 || Boolean(sprites.idle?.url);
   const hasNormals =
     enabledLoaded.some((f) => Boolean(f.normal?.url)) ||
@@ -92,11 +99,20 @@ export function TestStage({
   useImperativeHandle(
     stageHandleRef,
     () => ({
-      previewFrame: (frame: SpriteFrameKey) => {
+      previewFrame: (frame: string) => {
         engineRef.current?.previewFrame(frame);
       },
       triggerAction: () => {
         engineRef.current?.triggerAction();
+      },
+      triggerJump: () => {
+        engineRef.current?.triggerJump();
+      },
+      triggerHurt: () => {
+        engineRef.current?.triggerHurt();
+      },
+      triggerVictory: () => {
+        engineRef.current?.triggerVictory();
       },
     }),
     [],
@@ -108,6 +124,7 @@ export function TestStage({
     const engine = new TestStageEngine(canvas, {
       onActiveFrameChange: (frame) => frameCallbackRef.current?.(frame),
       onAutoWalkChange: (walking) => setAutoWalk(walking),
+      onSprintChange: (sprinting) => setSprintOn(sprinting),
     });
     engineRef.current = engine;
     engine.setSprites(sprites);
@@ -171,8 +188,30 @@ export function TestStage({
     engineRef.current?.setAutoWalk(next);
   };
 
+  const handleToggleSprint = () => {
+    const next = !sprintOn;
+    setSprintOn(next);
+    engineRef.current?.setSprintMode(next);
+    if (next && !autoWalk) {
+      setAutoWalk(true);
+      engineRef.current?.setAutoWalk(true);
+    }
+  };
+
   const handleTriggerAction = () => {
     engineRef.current?.triggerAction();
+  };
+
+  const handleTriggerJump = () => {
+    engineRef.current?.triggerJump();
+  };
+
+  const handleTriggerHurt = () => {
+    engineRef.current?.triggerHurt();
+  };
+
+  const handleTriggerVictory = () => {
+    engineRef.current?.triggerVictory();
   };
 
   const isDark = backdrop === 'dark';
@@ -338,9 +377,39 @@ export function TestStage({
             <span>Walk</span>
           </button>
 
+          {stageCapabilities.hasRunFrames && (
+            <button
+              type="button"
+              className={`stage-ctrl-btn ${sprintOn ? 'is-active' : ''}`}
+              aria-pressed={sprintOn}
+              title="Sprint / Run cycle (or hold Shift while moving)"
+              onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                e.currentTarget.blur();
+                handleToggleSprint();
+              }}
+            >
+              <span>Run</span>
+            </button>
+          )}
+
+          {stageCapabilities.hasJumpArc && (
+            <button
+              type="button"
+              className="stage-ctrl-btn"
+              title="3-phase Jump → Fall → Land arc (Space)"
+              onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                e.currentTarget.blur();
+                handleTriggerJump();
+              }}
+            >
+              <span>Jump Arc</span>
+            </button>
+          )}
+
           <button
             type="button"
             className="stage-ctrl-btn stage-ctrl-action"
+            title={stageCapabilities.hasJumpArc ? 'Trigger Action (E)' : 'Trigger Action (Space)'}
             onClick={(e: { currentTarget: HTMLButtonElement }) => {
               e.currentTarget.blur();
               handleTriggerAction();
@@ -402,6 +471,34 @@ export function TestStage({
             )}
             <span>{actionLabel}</span>
           </button>
+
+          {stageCapabilities.hasHurtFrame && (
+            <button
+              type="button"
+              className="stage-ctrl-btn"
+              title="Trigger Hurt pose (H)"
+              onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                e.currentTarget.blur();
+                handleTriggerHurt();
+              }}
+            >
+              <span>Hurt</span>
+            </button>
+          )}
+
+          {stageCapabilities.hasVictoryFrame && (
+            <button
+              type="button"
+              className="stage-ctrl-btn"
+              title="Trigger Victory pose (V)"
+              onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                e.currentTarget.blur();
+                handleTriggerVictory();
+              }}
+            >
+              <span>Victory</span>
+            </button>
+          )}
         </div>
       )}
     </section>

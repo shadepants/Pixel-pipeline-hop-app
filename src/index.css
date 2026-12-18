@@ -3770,6 +3770,493 @@ body,
   }
 }
 
+/* =========================================================
+   Phase 5: 3x3/4x4 Parity, Pixel Studio Tab, Tag Filter,
+   Per-Frame Nudge, Left-Rail Tabs, and IndexedDB Library
+   ========================================================= */
+.topbar-count-pill {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 19px;
+  height: 19px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: var(--accent-soft);
+  border: 1px solid rgba(201, 59, 30, 0.3);
+  color: var(--accent-press);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+}
+
+/* Left Rail Dedicated Pipeline / Export Tabs */
+.rail-tabs-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  min-width: 0;
+}
+
+.rail-tabs {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+}
+
+.rail-tabs .seg-btn {
+  min-height: 36px;
+  font-size: 12px;
+  padding: 0 8px;
+}
+
+/* 3-Tab Stage Workspace Bar */
+.stage-workspace-switch-3 {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  flex: 1 1 310px;
+  max-width: 440px;
+}
+
+.stage-mode-meta {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.stage-history-mini {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* Test Stage Extended 3x3 / 4x4 Controls */
+.stage-btn-active {
+  background: var(--ink) !important;
+  color: #fffdf9 !important;
+  border-color: var(--ink) !important;
+}
+
+/* Frame Debugger: Tag Filter Bar, History, Nudge Row & Quick Actions */
+.debugger-tag-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-paper);
+}
+
+.debugger-tag-pills {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 5px;
+  min-width: 0;
+}
+
+.debugger-tag-pill {
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: 999px;
+  border: 1px solid var(--border-strong);
+  background: var(--surface);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 110ms ease, color 110ms ease, border-color 110ms ease;
+}
+
+.debugger-tag-pill:hover:not(.is-active) {
+  color: var(--ink);
+  border-color: var(--ink);
+}
+
+.debugger-tag-pill.is-active {
+  background: var(--ink);
+  color: #fffdf9;
+  border-color: var(--ink);
+}
+
+.debugger-history-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex-shrink: 0;
+}
+
+.debugger-regen-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.debugger-nudge-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-paper);
+}
+
+.debugger-nudge-controls {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.debugger-nudge-btn {
+  min-width: 44px;
+  min-height: 44px;
+  padding: 0 10px;
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-weight: 600;
+}
+
+.debugger-frame-card.is-outside-tag {
+  opacity: 0.62;
+}
+
+.debugger-frame-card.is-outside-tag.is-selected {
+  opacity: 1;
+}
+
+/* N-Frame Pixel Studio (Inline Workspace Tab + Modal Wrapper) */
+.pixel-studio-shell {
+  display: flex;
+  flex-direction: column;
+  padding: 0;
+  overflow: hidden;
+  min-width: 0;
+}
+
+.pixel-studio-shell.is-modal-inner {
+  border: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.pixel-editor-modal-inner {
+  padding: 0;
+  overflow: hidden;
+}
+
+.pixel-studio-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 36px 20px;
+  text-align: center;
+  background: var(--bg-paper);
+}
+
+.pixel-studio-empty p {
+  margin: 0;
+  max-width: 420px;
+  font-size: 13px;
+  line-height: 1.5;
+  color: var(--ink-muted);
+}
+
+.pixel-frame-strip-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface);
+  min-width: 0;
+}
+
+.pixel-frame-tabs {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px 0;
+  scrollbar-width: thin;
+}
+
+.pixel-frame-tab {
+  position: relative;
+  flex-shrink: 0;
+  min-height: 34px;
+  padding: 0 10px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--bg-paper);
+  color: var(--ink-muted);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 500;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.pixel-frame-tab:hover:not(.is-active) {
+  color: var(--ink);
+  border-color: var(--border-strong);
+}
+
+.pixel-frame-tab.is-active {
+  background: var(--ink);
+  color: #fffdf9;
+  border-color: var(--ink);
+}
+
+.pixel-frame-tab.is-disabled {
+  opacity: 0.55;
+}
+
+.pixel-edited-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  background: var(--accent);
+  display: inline-block;
+}
+
+.pixel-studio-onion-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-studio);
+}
+
+.pixel-studio-onion-group,
+.pixel-nudge-strip {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pixel-onion-seg {
+  grid-template-columns: repeat(3, auto);
+}
+
+.pixel-onion-seg .seg-btn {
+  height: 28px;
+  padding: 0 9px;
+  font-size: 11.5px;
+}
+
+.pixel-nudge-btn {
+  min-width: 30px;
+  height: 28px;
+  padding: 0 7px;
+  font-family: var(--font-mono);
+  font-size: 13px;
+}
+
+/* Local IndexedDB Project Library Drawer */
+.library-drawer-panel {
+  width: min(440px, 94vw);
+}
+
+.library-save-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--bg-paper);
+}
+
+.library-save-bar .btn {
+  flex: 1 1 150px;
+}
+
+.library-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.library-empty {
+  padding: 28px 16px;
+  text-align: center;
+  color: var(--ink-muted);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.library-empty strong {
+  color: var(--ink);
+  font-size: 14px;
+}
+
+.library-empty p {
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+
+.library-card {
+  display: grid;
+  grid-template-columns: 72px minmax(0, 1fr);
+  gap: 12px;
+  padding: 10px;
+  border-radius: var(--radius-md);
+  border: 1px solid var(--border);
+  background: var(--bg-paper);
+  align-items: center;
+}
+
+.library-card.is-active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 1px var(--accent);
+  background: #fff9f6;
+}
+
+.library-thumb-wrap {
+  position: relative;
+  width: 72px;
+  height: 72px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--border);
+  background: var(--surface-studio);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.library-thumb {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+
+.library-thumb.is-pixel-art {
+  image-rendering: pixelated;
+  image-rendering: crisp-edges;
+}
+
+.library-grid-pill {
+  position: absolute;
+  bottom: 3px;
+  right: 3px;
+  padding: 1px 4px;
+  border-radius: 3px;
+  background: rgba(31, 32, 36, 0.82);
+  color: #fffdf9;
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  font-weight: 600;
+  line-height: 1.2;
+}
+
+.library-card-body {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.library-card-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.library-card-name {
+  font-family: var(--font-display);
+  font-size: 13.5px;
+  font-weight: 600;
+  color: var(--ink);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-card-time {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--ink-subtle);
+  flex-shrink: 0;
+}
+
+.library-card-meta {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.library-card-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+.library-delete-btn {
+  color: #9e240e;
+}
+
+@media (max-width: 640px) {
+  .stage-workspace-switch-3 {
+    max-width: 100%;
+    width: 100%;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+
+  .stage-workspace-switch-3 .stage-tab-btn {
+    padding: 0 6px;
+    font-size: 12px;
+  }
+
+  .debugger-tag-pill {
+    min-height: 44px;
+    padding: 0 12px;
+  }
+
+  .debugger-regen-actions {
+    width: 100%;
+  }
+
+  .debugger-regen-actions .btn {
+    flex: 1 1 130px;
+  }
+
+  .pixel-frame-tab {
+    min-height: 44px;
+  }
+
+  .pixel-nudge-btn {
+    min-width: 44px;
+    min-height: 44px;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   html,
   html:focus-within {

@@ -193,6 +193,8 @@ export function createFrameItemsFromSpriteSet(
       alpha,
       bounds: asset?.bounds ?? prev?.bounds,
       manualEdit,
+      offsetX: prev?.offsetX ?? 0,
+      offsetY: prev?.offsetY ?? 0,
     };
   });
 
@@ -303,6 +305,8 @@ export function createFrameItemsFromManifestAssets(
       alpha: null,
       bounds: asset?.bounds ?? prev?.bounds,
       manualEdit: prev?.manualEdit ?? null,
+      offsetX: prev?.offsetX ?? 0,
+      offsetY: prev?.offsetY ?? 0,
     };
   });
 
@@ -812,37 +816,66 @@ export function resolveExportPlan(
 }
 
 /**
- * Resolves the safe active walk cycle for TestStageEngine using only enabled loaded frames.
- * Falls back cleanly to remaining enabled frames when idle/walk frames are disabled.
+ * Resolves rich playback sequences for TestStageEngine across 2×2, 3×3, and 4×4 grids
+ * using only enabled loaded frames, with safe fallbacks when frames are disabled.
  */
 export function resolveStagePlaybackFrames(
   frames: readonly SpriteFrameItem[],
 ): {
   enabled: SpriteFrameItem[];
   idleFrame: SpriteFrameItem | null;
+  idleCycle: SpriteFrameItem[];
   actionFrame: SpriteFrameItem | null;
   walkCycle: SpriteFrameItem[];
+  runCycle: SpriteFrameItem[];
+  jumpFrame: SpriteFrameItem | null;
+  fallFrame: SpriteFrameItem | null;
+  landFrame: SpriteFrameItem | null;
+  hurtFrame: SpriteFrameItem | null;
+  victoryFrame: SpriteFrameItem | null;
   hasDistinctWalkFrames: boolean;
+  hasRunFrames: boolean;
+  hasJumpArc: boolean;
+  hasHurtFrame: boolean;
+  hasVictoryFrame: boolean;
 } {
   const enabled = getEnabledLoadedFrames(frames);
   if (enabled.length === 0) {
     return {
       enabled: [],
       idleFrame: null,
+      idleCycle: [],
       actionFrame: null,
       walkCycle: [],
+      runCycle: [],
+      jumpFrame: null,
+      fallFrame: null,
+      landFrame: null,
+      hurtFrame: null,
+      victoryFrame: null,
       hasDistinctWalkFrames: false,
+      hasRunFrames: false,
+      hasJumpArc: false,
+      hasHurtFrame: false,
+      hasVictoryFrame: false,
     };
   }
 
-  const idleMatch = enabled.find((f) => f.role === 'idle') ?? null;
+  const idleMatches = enabled.filter((f) => f.role === 'idle');
+  const idleMatch = idleMatches[0] ?? null;
   const extendedWalkMatches = enabled.filter((f) => f.role === 'walk');
   const walk1Match = enabled.find((f) => f.role === 'walk1') ?? null;
   const walk2Match = enabled.find((f) => f.role === 'walk2') ?? null;
+  const runMatches = enabled.filter((f) => f.role === 'run');
   const jumpMatch = enabled.find((f) => f.role === 'jump') ?? null;
+  const fallMatch = enabled.find((f) => f.role === 'fall') ?? null;
+  const landMatch = enabled.find((f) => f.role === 'land') ?? null;
+  const hurtMatch = enabled.find((f) => f.role === 'hurt') ?? null;
+  const victoryMatch = enabled.find((f) => f.role === 'victory') ?? null;
   const actionMatch = enabled.find((f) => f.role === 'action') ?? null;
 
   const idleFrame = idleMatch ?? enabled[0];
+  const idleCycle = idleMatches.length > 0 ? idleMatches : [idleFrame];
   const actionFrame = actionMatch ?? jumpMatch ?? idleFrame;
 
   const walkCycle: SpriteFrameItem[] = [];
@@ -876,16 +909,209 @@ export function resolveStagePlaybackFrames(
     walkCycle.push(...enabled);
   }
 
+  const runCycle = runMatches.length > 0 ? runMatches : walkCycle;
+
   return {
     enabled,
     idleFrame,
+    idleCycle,
     actionFrame,
     walkCycle,
+    runCycle,
+    jumpFrame: jumpMatch,
+    fallFrame: fallMatch,
+    landFrame: landMatch,
+    hurtFrame: hurtMatch,
+    victoryFrame: victoryMatch,
     hasDistinctWalkFrames: Boolean(
       extendedWalkMatches.length > 0 ||
         walk1Match ||
         walk2Match ||
         customFrames.length > 0,
     ),
+    hasRunFrames: runMatches.length > 0,
+    hasJumpArc: Boolean(jumpMatch || fallMatch || landMatch),
+    hasHurtFrame: Boolean(hurtMatch),
+    hasVictoryFrame: Boolean(victoryMatch),
+  };
+}
+
+export const MAX_FRAME_OFFSET_PX = 32;
+export const MAX_FRAME_HISTORY_STEPS = 30;
+
+export function clampFrameOffset(value: number): number {
+  if (!Number.isFinite(value)) return 0;
+  return Math.max(
+    -MAX_FRAME_OFFSET_PX,
+    Math.min(MAX_FRAME_OFFSET_PX, Math.round(value)),
+  );
+}
+
+/**
+ * Nudges a single frame's integer alignment offset by (dx, dy) pixels.
+ */
+export function nudgeFrameOffset(
+  frames: readonly SpriteFrameItem[],
+  frameId: string,
+  dx: number,
+  dy: number,
+): SpriteFrameItem[] {
+  return frames.map((item) => {
+    if (item.id !== frameId) return item;
+    const nextX = clampFrameOffset((item.offsetX ?? 0) + dx);
+    const nextY = clampFrameOffset((item.offsetY ?? 0) + dy);
+    if (nextX === (item.offsetX ?? 0) && nextY === (item.offsetY ?? 0)) {
+      return item;
+    }
+    return {
+      ...item,
+      offsetX: nextX,
+      offsetY: nextY,
+    };
+  });
+}
+
+/**
+ * Resets a single frame's alignment offset back to (0, 0).
+ */
+export function resetFrameOffset(
+  frames: readonly SpriteFrameItem[],
+  frameId: string,
+): SpriteFrameItem[] {
+  return frames.map((item) => {
+    if (item.id !== frameId) return item;
+    if ((item.offsetX ?? 0) === 0 && (item.offsetY ?? 0) === 0) return item;
+    return {
+      ...item,
+      offsetX: 0,
+      offsetY: 0,
+    };
+  });
+}
+
+export interface FrameEditSnapshot {
+  enabledById: Record<string, boolean>;
+  offsetsById: Record<string, { x: number; y: number }>;
+  manualEditsById: Record<string, ImageData | null>;
+}
+
+export interface FrameHistoryState {
+  past: FrameEditSnapshot[];
+  future: FrameEditSnapshot[];
+}
+
+export const EMPTY_FRAME_HISTORY: FrameHistoryState = {
+  past: [],
+  future: [],
+};
+
+function cloneOptionalImageData(img: ImageData | null | undefined): ImageData | null {
+  if (!img) return null;
+  const copy = new Uint8ClampedArray(img.data);
+  if (typeof ImageData !== 'undefined') {
+    return new ImageData(copy, img.width, img.height);
+  }
+  return {
+    data: copy,
+    width: img.width,
+    height: img.height,
+    colorSpace: 'srgb',
+  } as ImageData;
+}
+
+export function captureFrameEditSnapshot(
+  frames: readonly SpriteFrameItem[],
+): FrameEditSnapshot {
+  const enabledById: Record<string, boolean> = {};
+  const offsetsById: Record<string, { x: number; y: number }> = {};
+  const manualEditsById: Record<string, ImageData | null> = {};
+
+  for (const item of frames) {
+    enabledById[item.id] = item.enabled;
+    offsetsById[item.id] = {
+      x: item.offsetX ?? 0,
+      y: item.offsetY ?? 0,
+    };
+    manualEditsById[item.id] = cloneOptionalImageData(item.manualEdit);
+  }
+
+  return { enabledById, offsetsById, manualEditsById };
+}
+
+export function applyFrameEditSnapshot(
+  frames: readonly SpriteFrameItem[],
+  snapshot: FrameEditSnapshot,
+): SpriteFrameItem[] {
+  const next = frames.map((item) => {
+    const enabled =
+      item.id in snapshot.enabledById
+        ? snapshot.enabledById[item.id]
+        : item.enabled;
+    const offset = snapshot.offsetsById[item.id];
+    const manualEdit =
+      item.id in snapshot.manualEditsById
+        ? cloneOptionalImageData(snapshot.manualEditsById[item.id])
+        : item.manualEdit ?? null;
+
+    return {
+      ...item,
+      enabled,
+      offsetX: offset ? clampFrameOffset(offset.x) : item.offsetX ?? 0,
+      offsetY: offset ? clampFrameOffset(offset.y) : item.offsetY ?? 0,
+      manualEdit,
+    };
+  });
+
+  if (next.length > 0 && !next.some((f) => f.enabled)) {
+    next[0] = { ...next[0], enabled: true };
+  }
+  return next;
+}
+
+export function pushFrameHistory(
+  history: FrameHistoryState,
+  snapshot: FrameEditSnapshot,
+  maxSteps: number = MAX_FRAME_HISTORY_STEPS,
+): FrameHistoryState {
+  const nextPast = [...history.past, snapshot];
+  const trimmed =
+    nextPast.length > maxSteps
+      ? nextPast.slice(nextPast.length - maxSteps)
+      : nextPast;
+  return {
+    past: trimmed,
+    future: [],
+  };
+}
+
+export function undoFrameHistory(
+  frames: readonly SpriteFrameItem[],
+  history: FrameHistoryState,
+): { frames: SpriteFrameItem[]; history: FrameHistoryState } | null {
+  if (history.past.length === 0) return null;
+  const previous = history.past[history.past.length - 1];
+  const current = captureFrameEditSnapshot(frames);
+  return {
+    frames: applyFrameEditSnapshot(frames, previous),
+    history: {
+      past: history.past.slice(0, -1),
+      future: [current, ...history.future].slice(0, MAX_FRAME_HISTORY_STEPS),
+    },
+  };
+}
+
+export function redoFrameHistory(
+  frames: readonly SpriteFrameItem[],
+  history: FrameHistoryState,
+): { frames: SpriteFrameItem[]; history: FrameHistoryState } | null {
+  if (history.future.length === 0) return null;
+  const nextSnap = history.future[0];
+  const current = captureFrameEditSnapshot(frames);
+  return {
+    frames: applyFrameEditSnapshot(frames, nextSnap),
+    history: {
+      past: [...history.past, current].slice(-MAX_FRAME_HISTORY_STEPS),
+      future: history.future.slice(1),
+    },
   };
 }

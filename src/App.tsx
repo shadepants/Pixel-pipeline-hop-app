@@ -4,10 +4,14 @@ import { ExamplesDrawer } from './components/ExamplesDrawer.tsx';
 import { ExportCard } from './components/ExportCard.tsx';
 import { FrameDebugger } from './components/FrameDebugger.tsx';
 import { InputEditorModal } from './components/InputEditorModal.tsx';
+import { LibraryDrawer } from './components/LibraryDrawer.tsx';
 import { PipelineGuideDrawer } from './components/PipelineGuideDrawer.tsx';
 import { PipelinePanel } from './components/PipelinePanel.tsx';
 import { PipelineQaBar } from './components/PipelineQaBar.tsx';
-import { PixelEditorModal } from './components/PixelEditorModal.tsx';
+import {
+  PixelEditorModal,
+  PixelStudioWorkspace,
+} from './components/PixelEditorModal.tsx';
 import { SketchModal } from './components/SketchModal.tsx';
 import { SpriteStrip } from './components/SpriteStrip.tsx';
 import { TestStage, type TestStageHandle } from './components/TestStage.tsx';
@@ -24,17 +28,26 @@ import {
   type ExportScale,
 } from './lib/engineExporters.ts';
 import {
+  captureFrameEditSnapshot,
   clampFps,
   clearAllManualEdits,
   createFrameItemsFromManifestAssets,
   createFrameItemsFromSpriteSet,
   DEFAULT_FPS,
+  EMPTY_FRAME_HISTORY,
   getActiveFrameLayer,
   getEnabledFrames,
   hasFrameImage,
+  isLegacyFrameKey,
+  nudgeFrameOffset,
+  pushFrameHistory,
+  redoFrameHistory,
+  resetFrameOffset,
   spriteSetFromFrameItems,
   toggleFrameEnabled,
+  undoFrameHistory,
   updateFrameManualEdit,
+  type FrameHistoryState,
 } from './lib/frameStore.ts';
 import { downloadAnimatedGif } from './lib/gifExporter.ts';
 import {
@@ -55,6 +68,12 @@ import {
   runPixelPipelineForFrames,
 } from './lib/pixelPipeline.ts';
 import {
+  getDefaultProjectLibrary,
+  hydrateProjectToWorkspace,
+  serializeWorkspaceToProject,
+  type SavedSpriteProject,
+} from './lib/projectLibrary.ts';
+import {
   DEFAULT_ACTION_LABEL,
   formatActionDisplay,
   MAX_ACTION_LENGTH,
@@ -67,6 +86,7 @@ import {
   decodeAndSliceSheetGrid,
   evaluateRegenScaleCheck,
   getGridSpec,
+  getManifestCellByKeyForGrid,
   getManifestCellForGrid,
   getPoseManifest,
 } from './lib/sheet2x2.ts';
@@ -188,10 +208,26 @@ export function App() {
 
   const [examplesOpen, setExamplesOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const [sketchOpen, setSketchOpen] = useState(false);
   const [inputEditorOpen, setInputEditorOpen] = useState(false);
-  const [pixelEditorFrame, setPixelEditorFrame] =
-    useState<SpriteFrameKey | null>(null);
+  const [pixelEditorFrameId, setPixelEditorFrameId] = useState<string | null>(
+    null,
+  );
+  const [pixelStudioFocusId, setPixelStudioFocusId] = useState<string | null>(
+    null,
+  );
+  const [leftRailTab, setLeftRailTab] = useState<'pipeline' | 'export'>(
+    'pipeline',
+  );
+
+  // Phase 5: Frame-level Undo/Redo history & local IndexedDB project library
+  const [frameHistory, setFrameHistory] =
+    useState<FrameHistoryState>(EMPTY_FRAME_HISTORY);
+  const [savedProjects, setSavedProjects] = useState<SavedSpriteProject[]>([]);
+  const [activeProjectId, setActiveProjectId] = useState<string | null>(null);
+  const [isSavingProject, setIsSavingProject] = useState(false);
+  const [saveStatusLabel, setSaveStatusLabel] = useState<string | null>(null);
 
   // Phase 3 & 4: Grid size (2×2 default; 3×3 & 4×4 experimental), generation mode,
   // adherence QA, dual-reference per-cell pending preview, and 429 Retry-After countdown
@@ -208,6 +244,9 @@ export function App() {
   const rawFramesRef = useRef<
     Record<string, { base64: string; mimeType: string } | undefined>
   >({});
+  const baseFramesRef = useRef<SpriteFrameItem[]>(baseFrames);
+  baseFramesRef.current = baseFrames;
+  const saveToastTimerRef = useRef<number | null>(null);
   const abortRef = useRef<AbortController | null>(null);
   const stripContainerRef = useRef<HTMLDivElement | null>(null);
   const stageHandleRef = useRef<TestStageHandle | null>(null);
@@ -253,8 +292,21 @@ export function App() {
   const rawNeedsAlphaMask = !pipelineConfig.enabled && renderMode === 'alpha';
 
   useEffect(() => {
+    let active = true;
+    void getDefaultProjectLibrary()
+      .listProjects()
+      .then((list) => {
+        if (active) setSavedProjects(list);
+      })
+      .catch(() => {
+        // IndexedDB may be unavailable in restricted contexts; fail softly.
+      });
     return () => {
+      active = false;
       abortRef.current?.abort();
+      if (saveToastTimerRef.current !== null) {
+        window.clearTimeout(saveToastTimerRef.current);
+      }
     };
   }, []);
 
@@ -416,6 +468,9 @@ export function App() {
     setNotice(null);
     setBaseFrames([]);
     setProcessedFrames([]);
+    setFrameHistory(EMPTY_FRAME_HISTORY);
+    setActiveProjectId(null);
+    setPixelStudioFocusId(null);
     setRenderMode('sprite');
     setStageTab('stage');
     setSource(null);
@@ -430,9 +485,13 @@ export function App() {
     setIsRegeneratingCell(false);
     setPendingCellRegen(null);
     setGridAdherence(null);
+    setFrameHistory(EMPTY_FRAME_HISTORY);
+    setActiveProjectId(null);
+    setPixelStudioFocusId(null);
     setPhaseLabel('');
     setNotice(null);
     setRenderMode('sprite');
+    setGridSize(2);
 
     setSource({
       name: example.name,
@@ -493,6 +552,9 @@ export function App() {
       setIsRegeneratingCell(false);
       setPendingCellRegen(null);
       setGridAdherence(null);
+      setFrameHistory(EMPTY_FRAME_HISTORY);
+      setActiveProjectId(null);
+      setPixelStudioFocusId(null);
       setPhaseLabel('');
       setBaseFrames([]);
       setProcessedFrames([]);
@@ -547,6 +609,9 @@ export function App() {
     setIsRegeneratingCell(false);
     setPendingCellRegen(null);
     setGridAdherence(null);
+    setFrameHistory(EMPTY_FRAME_HISTORY);
+    setActiveProjectId(null);
+    setPixelStudioFocusId(null);
     setPhaseLabel('');
     setBaseFrames([]);
     setProcessedFrames([]);
@@ -604,7 +669,7 @@ export function App() {
     [],
   );
 
-  const handleActiveFrameChange = useCallback((frame: SpriteFrameKey) => {
+  const handleActiveFrameChange = useCallback((frame: string) => {
     const container = stripContainerRef.current;
     if (!container) return;
     const cells = container.querySelectorAll<HTMLElement>('[data-frame]');
@@ -728,6 +793,7 @@ export function App() {
         });
         if (controller.signal.aborted) return;
 
+        setFrameHistory(EMPTY_FRAME_HISTORY);
         setBaseFrames(
           createFrameItemsFromSpriteSet(normalized, {
             actionLabel: actionForRun,
@@ -743,6 +809,7 @@ export function App() {
         );
         if (controller.signal.aborted) return;
 
+        setFrameHistory(EMPTY_FRAME_HISTORY);
         setBaseFrames(
           createFrameItemsFromManifestAssets(manifest, normalized, {
             gridSize: targetGrid,
@@ -1504,12 +1571,278 @@ export function App() {
     setPendingCellRegen(null);
   }, []);
 
-  const handlePreviewFrame = useCallback((frame: SpriteFrameKey) => {
-    stageHandleRef.current?.previewFrame(frame);
+  const handlePreviewFrame = useCallback((frameKey: string) => {
+    stageHandleRef.current?.previewFrame(frameKey);
   }, []);
 
-  const handleToggleFrameEnabled = useCallback((frameId: string) => {
-    setBaseFrames((prev) => toggleFrameEnabled(prev, frameId));
+  const commitFrameMutation = useCallback(
+    (mutator: (prev: SpriteFrameItem[]) => SpriteFrameItem[]) => {
+      const current = baseFramesRef.current;
+      const next = mutator(current);
+      if (next === current) return;
+      const snapshot = captureFrameEditSnapshot(current);
+      setFrameHistory((hist) => pushFrameHistory(hist, snapshot));
+      setBaseFrames(next);
+    },
+    [],
+  );
+
+  const handleToggleFrameEnabled = useCallback(
+    (frameId: string) => {
+      commitFrameMutation((prev) => toggleFrameEnabled(prev, frameId));
+    },
+    [commitFrameMutation],
+  );
+
+  const handleNudgeFrame = useCallback(
+    (frameId: string, dx: number, dy: number) => {
+      commitFrameMutation((prev) => nudgeFrameOffset(prev, frameId, dx, dy));
+    },
+    [commitFrameMutation],
+  );
+
+  const handleResetFrameOffset = useCallback(
+    (frameId: string) => {
+      commitFrameMutation((prev) => resetFrameOffset(prev, frameId));
+    },
+    [commitFrameMutation],
+  );
+
+  const handleSavePixelEdit = useCallback(
+    (frameId: string, imageData: ImageData) => {
+      commitFrameMutation((prev) =>
+        updateFrameManualEdit(prev, frameId, imageData),
+      );
+    },
+    [commitFrameMutation],
+  );
+
+  const handleResetPixelEdit = useCallback(
+    (frameId: string) => {
+      commitFrameMutation((prev) => updateFrameManualEdit(prev, frameId, null));
+    },
+    [commitFrameMutation],
+  );
+
+  const handleClearAllManualEdits = useCallback(() => {
+    commitFrameMutation((prev) => clearAllManualEdits(prev));
+  }, [commitFrameMutation]);
+
+  const handleUndoFrameEdit = useCallback(() => {
+    const res = undoFrameHistory(baseFramesRef.current, frameHistory);
+    if (!res) return;
+    setBaseFrames(res.frames);
+    setFrameHistory(res.history);
+  }, [frameHistory]);
+
+  const handleRedoFrameEdit = useCallback(() => {
+    const res = redoFrameHistory(baseFramesRef.current, frameHistory);
+    if (!res) return;
+    setBaseFrames(res.frames);
+    setFrameHistory(res.history);
+  }, [frameHistory]);
+
+  // Global Ctrl/Cmd+Z & Ctrl/Cmd+Shift+Z for frame toggles, nudge offsets, and pixel edits
+  useEffect(() => {
+    if (
+      !hasAnySprite ||
+      stageTab === 'pixel-studio' ||
+      pixelEditorFrameId !== null ||
+      sketchOpen ||
+      inputEditorOpen ||
+      examplesOpen ||
+      guideOpen ||
+      libraryOpen
+    ) {
+      return;
+    }
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!(e.metaKey || e.ctrlKey)) return;
+      const target = e.target as HTMLElement | null;
+      if (
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.isContentEditable)
+      ) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (key === 'z' && !e.shiftKey) {
+        if (frameHistory.past.length > 0) {
+          e.preventDefault();
+          handleUndoFrameEdit();
+        }
+      } else if ((key === 'z' && e.shiftKey) || key === 'y') {
+        if (frameHistory.future.length > 0) {
+          e.preventDefault();
+          handleRedoFrameEdit();
+        }
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [
+    examplesOpen,
+    frameHistory.future.length,
+    frameHistory.past.length,
+    guideOpen,
+    handleRedoFrameEdit,
+    handleUndoFrameEdit,
+    hasAnySprite,
+    inputEditorOpen,
+    libraryOpen,
+    pixelEditorFrameId,
+    sketchOpen,
+    stageTab,
+  ]);
+
+  const handleStripRegenerateFrame = useCallback(
+    (item: SpriteFrameItem) => {
+      const targetGrid: GridSize =
+        item.gridSize ??
+        (displayFrames.length === 16 ? 4 : displayFrames.length === 9 ? 3 : gridSize);
+      if (
+        targetGrid === 2 &&
+        generationMode === 'chaining' &&
+        isLegacyFrameKey(String(item.key))
+      ) {
+        void handleRegenerateFrame(item.key as SpriteFrameKey);
+        return;
+      }
+      const cell = getManifestCellByKeyForGrid(targetGrid, String(item.key));
+      const cellIndex = cell?.cellIndex ?? item.index;
+      setStageTab('debugger');
+      void handleRegenerateCell(cellIndex, item.id);
+    },
+    [
+      displayFrames.length,
+      generationMode,
+      gridSize,
+      handleRegenerateCell,
+      handleRegenerateFrame,
+    ],
+  );
+
+  const handleOpenPixelStudioForFrame = useCallback((frameId: string) => {
+    setPixelStudioFocusId(frameId);
+    setStageTab('pixel-studio');
+  }, []);
+
+  const flashSaveStatus = useCallback((label: string) => {
+    setSaveStatusLabel(label);
+    if (saveToastTimerRef.current !== null) {
+      window.clearTimeout(saveToastTimerRef.current);
+    }
+    saveToastTimerRef.current = window.setTimeout(() => {
+      setSaveStatusLabel(null);
+      saveToastTimerRef.current = null;
+    }, 2200);
+  }, []);
+
+  const handleSaveProject = useCallback(
+    async (overwriteId?: string) => {
+      if (!source || !hasAnySprite || isSavingProject) return;
+      setIsSavingProject(true);
+      setNotice(null);
+      try {
+        const inferredGrid: GridSize =
+          displayFrames[0]?.gridSize ??
+          (displayFrames.length === 16
+            ? 4
+            : displayFrames.length === 9
+              ? 3
+              : gridSize);
+        const record = serializeWorkspaceToProject({
+          id: overwriteId,
+          name: source.name,
+          source,
+          view,
+          gridSize: inferredGrid,
+          actionLabel: displayActionLabel,
+          fps,
+          exportScale,
+          generationMode,
+          pipelineConfig,
+          frames: displayFrames,
+        });
+        const updatedList = await getDefaultProjectLibrary().saveProject(record);
+        setSavedProjects(updatedList);
+        setActiveProjectId(record.id);
+        flashSaveStatus('Saved');
+      } catch (err) {
+        const detail =
+          err instanceof Error
+            ? err.message
+            : 'Could not save project to browser library.';
+        setNotice({ kind: 'error', message: detail });
+      } finally {
+        setIsSavingProject(false);
+      }
+    },
+    [
+      displayActionLabel,
+      displayFrames,
+      exportScale,
+      flashSaveStatus,
+      fps,
+      generationMode,
+      gridSize,
+      hasAnySprite,
+      isSavingProject,
+      pipelineConfig,
+      source,
+      view,
+    ],
+  );
+
+  const handleLoadProject = useCallback(async (project: SavedSpriteProject) => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setNotice(null);
+    setPendingFrames(new Set());
+    setIsRegeneratingCell(false);
+    setPendingCellRegen(null);
+    setGridAdherence(null);
+    setPhaseLabel('');
+    try {
+      const hydrated = await hydrateProjectToWorkspace(project);
+      rawFramesRef.current = hydrated.rawFrames;
+      setSource(hydrated.source);
+      setView(project.view);
+      setGridSize(project.gridSize);
+      setActionInput(project.actionLabel || DEFAULT_ACTION_LABEL);
+      setFps(clampFps(project.fps));
+      setExportScale(project.exportScale);
+      setGenerationMode(project.generationMode);
+      setPipelineConfig(project.pipelineConfig);
+      setBaseFrames(hydrated.frames);
+      setFrameHistory(EMPTY_FRAME_HISTORY);
+      setActiveProjectId(project.id);
+      setPixelStudioFocusId(null);
+      setRenderMode('sprite');
+      setStageTab('stage');
+      setLibraryOpen(false);
+    } catch (err) {
+      const detail =
+        err instanceof Error
+          ? err.message
+          : 'Could not load saved project from library.';
+      setNotice({ kind: 'error', message: detail });
+    }
+  }, []);
+
+  const handleDeleteProject = useCallback(async (projectId: string) => {
+    try {
+      const updated = await getDefaultProjectLibrary().deleteProject(projectId);
+      setSavedProjects(updated);
+      setActiveProjectId((prev) => (prev === projectId ? null : prev));
+    } catch {
+      setNotice({
+        kind: 'error',
+        message: 'Could not delete project from local browser library.',
+      });
+    }
   }, []);
 
   const handleChangeFps = useCallback((nextFps: number) => {
@@ -1765,7 +2098,15 @@ export function App() {
     <div className="app-shell">
       <TopBar
         hasCharacter={Boolean(source)}
+        hasAnySprite={hasAnySprite}
+        savedCount={savedProjects.length}
+        isSavingProject={isSavingProject}
+        saveStatusLabel={saveStatusLabel}
         onReturnHome={handleReturnHome}
+        onOpenLibrary={() => setLibraryOpen(true)}
+        onQuickSaveProject={() =>
+          void handleSaveProject(activeProjectId ?? undefined)
+        }
         onOpenExamples={() => setExamplesOpen(true)}
         onOpenGuide={() => setGuideOpen(true)}
       />
@@ -1958,38 +2299,74 @@ export function App() {
             </div>
 
             {hasAnySprite && (
-              <PipelinePanel
-                config={pipelineConfig}
-                qa={qaReport}
-                disabled={isBusy}
-                onChangeConfig={handleChangePipelineConfig}
-                onChangeStageRenderMode={setRenderMode}
-                onDownloadHex={handleDownloadHex}
-                onDownloadGpl={handleDownloadGpl}
-              />
-            )}
+              <div className="rail-tabs-wrap">
+                <div
+                  className="segmented rail-tabs"
+                  role="tablist"
+                  aria-label="Advanced sprite tools"
+                >
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftRailTab === 'pipeline'}
+                    className={`seg-btn ${leftRailTab === 'pipeline' ? 'is-active' : ''}`}
+                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                      e.currentTarget.blur();
+                      setLeftRailTab('pipeline');
+                    }}
+                  >
+                    Pipeline ·{' '}
+                    {pipelineConfig.enabled
+                      ? `${pipelineConfig.resolution}px`
+                      : 'Raw'}
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={leftRailTab === 'export'}
+                    className={`seg-btn ${leftRailTab === 'export' ? 'is-active' : ''}`}
+                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                      e.currentTarget.blur();
+                      setLeftRailTab('export');
+                    }}
+                  >
+                    Export · {activeFrameSize * effectiveExportScale}px
+                  </button>
+                </div>
 
-            {hasAnySprite && (
-              <ExportCard
-                baseFrameSize={activeFrameSize}
-                enabledFrameCount={enabledFrameCount}
-                fps={fps}
-                exportScale={exportScale}
-                hasNormals={hasAnySprite && pipelineConfig.normalsEnabled}
-                pipelineEnabled={pipelineConfig.enabled}
-                disabled={isBusy}
-                onChangeScale={setExportScale}
-                onDownloadSheetPng={() => void handleDownloadSheetPng()}
-                onDownloadNormalsPng={() => void handleDownloadNormalsPng()}
-                onDownloadGif={() => void handleDownloadGif()}
-                onDownloadZip={() => void handleDownloadZip()}
-                onDownloadGodotTres={handleDownloadGodotTres}
-                onDownloadAtlasJson={handleDownloadAtlasJson}
-                onDownloadAsepriteJson={handleDownloadAsepriteJson}
-                onDownloadHex={handleDownloadHex}
-                onDownloadGpl={handleDownloadGpl}
-                onDownloadRecipe={handleDownloadRecipe}
-              />
+                {leftRailTab === 'pipeline' ? (
+                  <PipelinePanel
+                    config={pipelineConfig}
+                    qa={qaReport}
+                    disabled={isBusy}
+                    onChangeConfig={handleChangePipelineConfig}
+                    onChangeStageRenderMode={setRenderMode}
+                    onDownloadHex={handleDownloadHex}
+                    onDownloadGpl={handleDownloadGpl}
+                  />
+                ) : (
+                  <ExportCard
+                    baseFrameSize={activeFrameSize}
+                    enabledFrameCount={enabledFrameCount}
+                    fps={fps}
+                    exportScale={exportScale}
+                    hasNormals={hasAnySprite && pipelineConfig.normalsEnabled}
+                    pipelineEnabled={pipelineConfig.enabled}
+                    disabled={isBusy}
+                    onChangeScale={setExportScale}
+                    onDownloadSheetPng={() => void handleDownloadSheetPng()}
+                    onDownloadNormalsPng={() => void handleDownloadNormalsPng()}
+                    onDownloadGif={() => void handleDownloadGif()}
+                    onDownloadZip={() => void handleDownloadZip()}
+                    onDownloadGodotTres={handleDownloadGodotTres}
+                    onDownloadAtlasJson={handleDownloadAtlasJson}
+                    onDownloadAsepriteJson={handleDownloadAsepriteJson}
+                    onDownloadHex={handleDownloadHex}
+                    onDownloadGpl={handleDownloadGpl}
+                    onDownloadRecipe={handleDownloadRecipe}
+                  />
+                )}
+              </div>
             )}
           </aside>
 
@@ -1997,7 +2374,7 @@ export function App() {
             {hasAnySprite && (
               <div className="stage-mode-bar">
                 <div
-                  className="segmented stage-workspace-switch"
+                  className="segmented stage-workspace-switch stage-workspace-switch-3"
                   role="tablist"
                   aria-label="Workspace view"
                 >
@@ -2025,10 +2402,48 @@ export function App() {
                   >
                     Frame Debugger
                   </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={stageTab === 'pixel-studio'}
+                    className={`seg-btn stage-tab-btn ${stageTab === 'pixel-studio' ? 'is-active' : ''}`}
+                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
+                      e.currentTarget.blur();
+                      setStageTab('pixel-studio');
+                    }}
+                  >
+                    Pixel Studio
+                  </button>
                 </div>
-                <span className="stage-mode-summary">
-                  {enabledFrameCount}/{displayFrames.length} frames · {fps} FPS
-                </span>
+
+                <div className="stage-mode-meta">
+                  {(frameHistory.past.length > 0 ||
+                    frameHistory.future.length > 0) && (
+                    <div className="stage-history-mini">
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        disabled={frameHistory.past.length === 0}
+                        title="Undo frame toggle, nudge, or pixel edit (Ctrl+Z)"
+                        onClick={handleUndoFrameEdit}
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-ghost btn-xs"
+                        disabled={frameHistory.future.length === 0}
+                        title="Redo frame edit (Ctrl+Shift+Z)"
+                        onClick={handleRedoFrameEdit}
+                      >
+                        Redo
+                      </button>
+                    </div>
+                  )}
+                  <span className="stage-mode-summary">
+                    {enabledFrameCount}/{displayFrames.length} frames · {fps} FPS
+                  </span>
+                </div>
               </div>
             )}
 
@@ -2054,7 +2469,7 @@ export function App() {
                 onActiveFrameChange={handleActiveFrameChange}
                 stageHandleRef={stageHandleRef}
               />
-            ) : (
+            ) : stageTab === 'debugger' ? (
               <FrameDebugger
                 frames={displayFrames}
                 gridSize={gridSize}
@@ -2068,6 +2483,13 @@ export function App() {
                 retryCountdownSec={retryCountdownSec}
                 pendingCellRegen={pendingCellRegen}
                 isRegeneratingCell={isRegeneratingCell}
+                canUndo={frameHistory.past.length > 0}
+                canRedo={frameHistory.future.length > 0}
+                onUndo={handleUndoFrameEdit}
+                onRedo={handleRedoFrameEdit}
+                onNudgeFrame={handleNudgeFrame}
+                onResetFrameOffset={handleResetFrameOffset}
+                onOpenPixelEditorForFrame={handleOpenPixelStudioForFrame}
                 onChangeFps={handleChangeFps}
                 onChangeBackdrop={setBackdrop}
                 onChangeOnionSkinMode={setOnionSkinMode}
@@ -2080,6 +2502,20 @@ export function App() {
                 onAcceptPendingCell={() => void handleAcceptPendingCell()}
                 onRejectPendingCell={handleRejectPendingCell}
               />
+            ) : (
+              <PixelStudioWorkspace
+                frames={displayFrames}
+                initialFrameId={pixelStudioFocusId}
+                actionLabel={displayActionLabel}
+                paletteHex={qaReport.activePalette}
+                pipelineEnabled={pipelineConfig.enabled}
+                embedded
+                onEnablePipeline={() =>
+                  setPipelineConfig((prev) => ({ ...prev, enabled: true }))
+                }
+                onSaveFrame={handleSavePixelEdit}
+                onResetFrame={handleResetPixelEdit}
+              />
             )}
 
             {(hasAnySprite || qaReport.status === 'error') && (
@@ -2090,10 +2526,10 @@ export function App() {
                 hasManualEdits={hasManualEdits}
                 isBusy={isBusy}
                 retryCountdownSec={retryCountdownSec}
-                onOpenPixelEditor={() => setPixelEditorFrame('idle')}
-                onResetManualEdits={() =>
-                  setBaseFrames((prev) => clearAllManualEdits(prev))
+                onOpenPixelEditor={() =>
+                  setPixelEditorFrameId(displayFrames[0]?.id ?? null)
                 }
+                onResetManualEdits={handleClearAllManualEdits}
                 onEnableBinaryAlpha={() =>
                   setPipelineConfig((prev) => ({
                     ...prev,
@@ -2119,11 +2555,9 @@ export function App() {
                 pendingFrames={pendingFrames}
                 isBusy={isBusy}
                 onPreviewFrame={handlePreviewFrame}
-                onRegenerateFrame={(frame: SpriteFrameKey) =>
-                  void handleRegenerateFrame(frame)
-                }
-                onEditFrame={(frame: SpriteFrameKey) =>
-                  setPixelEditorFrame(frame)
+                onRegenerateFrame={handleStripRegenerateFrame}
+                onEditFrame={(frameId: string) =>
+                  setPixelEditorFrameId(frameId)
                 }
                 stripContainerRef={stripContainerRef}
               />
@@ -2137,6 +2571,22 @@ export function App() {
         activeExampleId={source?.exampleId}
         onClose={() => setExamplesOpen(false)}
         onSelectExample={(ex: ExamplePack) => void loadExamplePack(ex)}
+      />
+
+      <LibraryDrawer
+        open={libraryOpen}
+        projects={savedProjects}
+        activeProjectId={activeProjectId}
+        hasActiveWorkspace={Boolean(source && hasAnySprite)}
+        isSaving={isSavingProject}
+        onClose={() => setLibraryOpen(false)}
+        onSaveCurrent={(overwriteId?: string) =>
+          void handleSaveProject(overwriteId)
+        }
+        onLoadProject={(proj: SavedSpriteProject) =>
+          void handleLoadProject(proj)
+        }
+        onDeleteProject={(id: string) => void handleDeleteProject(id)}
       />
 
       <PipelineGuideDrawer
@@ -2161,18 +2611,18 @@ export function App() {
       />
 
       <PixelEditorModal
-        open={pixelEditorFrame !== null}
-        initialFrame={pixelEditorFrame ?? 'idle'}
-        sprites={displaySprites}
+        open={pixelEditorFrameId !== null}
+        initialFrameId={pixelEditorFrameId}
+        frames={displayFrames}
         actionLabel={displayActionLabel}
         paletteHex={qaReport.activePalette}
-        onClose={() => setPixelEditorFrame(null)}
-        onSaveFrame={(frame, imageData) => {
-          setBaseFrames((prev) => updateFrameManualEdit(prev, frame, imageData));
-        }}
-        onResetFrame={(frame) => {
-          setBaseFrames((prev) => updateFrameManualEdit(prev, frame, null));
-        }}
+        pipelineEnabled={pipelineConfig.enabled}
+        onEnablePipeline={() =>
+          setPipelineConfig((prev) => ({ ...prev, enabled: true }))
+        }
+        onClose={() => setPixelEditorFrameId(null)}
+        onSaveFrame={handleSavePixelEdit}
+        onResetFrame={handleResetPixelEdit}
       />
     </div>
   );

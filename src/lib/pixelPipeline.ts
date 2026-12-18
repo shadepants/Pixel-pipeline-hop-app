@@ -1018,11 +1018,16 @@ export function processFrameItemsBuffers(
     const nextItems = frameItems.map((item) => {
       const src = item.normalized?.imageData ?? item.raw?.imageData;
       if (!src) return { ...item };
-      const copy = createPixelBuffer(
-        new Uint8ClampedArray(src.data),
-        src.width,
-        src.height,
-      );
+      const dx = Math.round(item.offsetX ?? 0);
+      const dy = Math.round(item.offsetY ?? 0);
+      const copy =
+        dx !== 0 || dy !== 0
+          ? shiftImageDataInteger(src, dx, dy)
+          : createPixelBuffer(
+              new Uint8ClampedArray(src.data),
+              src.width,
+              src.height,
+            );
       framesById[item.id] = copy;
       return {
         ...item,
@@ -1151,6 +1156,12 @@ export function processFrameItemsBuffers(
         cur = applyPixelOutline(cur, config.outlineMode, lockedPalette);
       }
       finalImg = cur;
+    }
+
+    const dx = Math.round(item.offsetX ?? 0);
+    const dy = Math.round(item.offsetY ?? 0);
+    if (dx !== 0 || dy !== 0) {
+      finalImg = shiftImageDataInteger(finalImg, dx, dy);
     }
 
     framesById[item.id] = finalImg;
@@ -1604,11 +1615,30 @@ export async function runPixelPipelineForFrames(
           alphaLayer = null;
         }
 
+        const dx = Math.round(item.offsetX ?? 0);
+        const dy = Math.round(item.offsetY ?? 0);
+        let processedLayer: SpriteFrameItem['processed'] = null;
+        let normalSourceUrl = item.normalized.url;
+
+        if (dx !== 0 || dy !== 0) {
+          const shiftedUrl = imageDataToDataUrl(imgData);
+          const shiftedImg = await loadImageElement(shiftedUrl);
+          processedLayer = {
+            url: shiftedUrl,
+            width: imgData.width,
+            height: imgData.height,
+            image: shiftedImg,
+            imageData: imgData,
+            isPixelArt: false,
+          };
+          normalSourceUrl = shiftedUrl;
+        }
+
         let normalLayer = item.normal ?? null;
         if (wantNormals) {
           const normalAsset = await getOrComputeNormalAsset(
             item.id,
-            item.normalized.url,
+            normalSourceUrl,
             imgData,
             config,
           );
@@ -1625,7 +1655,7 @@ export async function runPixelPipelineForFrames(
 
         return {
           ...item,
-          processed: null,
+          processed: processedLayer,
           normal: normalLayer,
           alpha: alphaLayer,
         };
