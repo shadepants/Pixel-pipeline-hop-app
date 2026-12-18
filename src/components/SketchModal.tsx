@@ -42,7 +42,7 @@ export function SketchModal({
     if (!open) return;
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: true });
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true, alpha: true });
     if (!ctx) return;
 
     ctx.clearRect(0, 0, CANVAS_SIZE, CANVAS_SIZE);
@@ -78,7 +78,7 @@ export function SketchModal({
     pointerId: number;
   }) => {
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d', { willReadFrequently: true });
+    const ctx = canvas?.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
     if (!canvas || !ctx) return;
 
     canvas.setPointerCapture(e.pointerId);
@@ -104,7 +104,7 @@ export function SketchModal({
   const handlePointerMove = (e: { clientX: number; clientY: number }) => {
     if (!drawingRef.current) return;
     const canvas = canvasRef.current;
-    const ctx = canvas?.getContext('2d');
+    const ctx = canvas?.getContext('2d', { colorSpace: 'srgb' });
     if (!canvas || !ctx || !lastPtRef.current) return;
 
     const pt = getCanvasPoint(e);
@@ -129,6 +129,7 @@ export function SketchModal({
     lastPtRef.current = null;
 
     const ctx = canvasRef.current?.getContext('2d', {
+      colorSpace: 'srgb',
       willReadFrequently: true,
     });
     if (!ctx) return;
@@ -140,6 +141,7 @@ export function SketchModal({
 
   const handleUndo = () => {
     const ctx = canvasRef.current?.getContext('2d', {
+      colorSpace: 'srgb',
       willReadFrequently: true,
     });
     if (!ctx || historyRef.current.length <= 1) return;
@@ -151,6 +153,7 @@ export function SketchModal({
 
   const handleClear = () => {
     const ctx = canvasRef.current?.getContext('2d', {
+      colorSpace: 'srgb',
       willReadFrequently: true,
     });
     if (!ctx) return;

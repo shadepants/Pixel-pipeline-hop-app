@@ -149,7 +149,7 @@ export const DEFAULT_PIPELINE_CONFIG: PixelPipelineConfig = {
 };
 
 export interface PipelineQaReport {
-  status: 'pass' | 'fail' | 'raw' | 'error';
+  status: 'pass' | 'warn' | 'fail' | 'raw' | 'error';
   resolution: number;
   frameCount: number;
   uniqueColors: number;
@@ -163,6 +163,8 @@ export interface PipelineQaReport {
   failedConditions: string[];
   warnings: string[];
   activePalette: string[];
+  /** Full locked palette hexes from config/pipeline (not top-64 QA sample). */
+  lockedPalette?: string[];
   errorMessage?: string;
 }
 

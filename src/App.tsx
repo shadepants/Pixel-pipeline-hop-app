@@ -60,6 +60,7 @@ import {
 import {
   createErrorQaReport,
   createImageDataFromImage,
+  ensureAlphaMasksForFrameItems,
   ensureNormalsForFrameItems,
   generateAlphaDiagnosticMask,
   imageDataToDataUrl,
@@ -85,6 +86,7 @@ import {
   composeCurrentSheetGridBase64,
   decodeAndSliceSheetGrid,
   evaluateRegenScaleCheck,
+  formatCallCost,
   getGridSpec,
   getManifestCellByKeyForGrid,
   getManifestCellForGrid,
@@ -205,6 +207,20 @@ export function App() {
   );
   const [phaseLabel, setPhaseLabel] = useState<string>('');
   const [notice, setNotice] = useState<InlineNotice>(null);
+  // Real billed cost of the last generation run (audit P1-2).
+  const [lastGenerationCost, setLastGenerationCost] = useState<{
+    logicalCalls: number;
+    upstreamAttempts: number;
+  } | null>(null);
+  const generationCostRef = useRef({ logicalCalls: 0, upstreamAttempts: 0 });
+  const beginGenerationRun = useCallback((logicalCalls: number) => {
+    generationCostRef.current = { logicalCalls, upstreamAttempts: 0 };
+    setLastGenerationCost({ logicalCalls, upstreamAttempts: 0 });
+  }, []);
+  const recordUpstreamAttempts = useCallback((attempts: number | undefined) => {
+    generationCostRef.current.upstreamAttempts += attempts ?? 1;
+    setLastGenerationCost({ ...generationCostRef.current });
+  }, []);
 
   const [examplesOpen, setExamplesOpen] = useState(false);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -255,8 +271,6 @@ export function App() {
   const lastPipelineDepsRef = useRef<{
     baseFrames: SpriteFrameItem[];
     config: PixelPipelineConfig;
-    rawNeedsNormals: boolean;
-    rawNeedsAlphaMask: boolean;
     actionLabel: string;
   } | null>(null);
 
@@ -284,12 +298,8 @@ export function App() {
     [actionInput],
   );
 
-  // Lazy Raw-mode triggers: stay false in 1× mode so view switches don't re-run 1× pipeline.
-  const rawNeedsNormals =
-    !pipelineConfig.enabled &&
-    pipelineConfig.normalsEnabled &&
-    (renderMode === 'normals' || renderMode === 'lit');
-  const rawNeedsAlphaMask = !pipelineConfig.enabled && renderMode === 'alpha';
+  // Alpha/normals are demand-gated (audit P1-12): pipeline never encodes
+  // them; the ensure-on-view effect below fills them when a view needs them.
 
   useEffect(() => {
     let active = true;
@@ -319,12 +329,18 @@ export function App() {
     return () => window.clearInterval(timer);
   }, [retryCountdownSec > 0]);
 
-  const applyRateLimitIfNeeded = useCallback((err: unknown) => {
-    if (err instanceof NanoBananaApiError && err.status === 429) {
-      const waitSec = Math.max(1, err.retryAfterSeconds ?? 15);
-      setRetryCountdownSec((prev) => Math.max(prev, waitSec));
-    }
-  }, []);
+  const applyRateLimitIfNeeded = useCallback(
+    (err: unknown) => {
+      if (err instanceof NanoBananaApiError) {
+        if (err.attempts) recordUpstreamAttempts(err.attempts);
+        if (err.status === 429) {
+          const waitSec = Math.max(1, err.retryAfterSeconds ?? 15);
+          setRetryCountdownSec((prev) => Math.max(prev, waitSec));
+        }
+      }
+    },
+    [recordUpstreamAttempts],
+  );
 
   // Run deterministic client-side pixel pipeline reactively with 100ms debounce on slider & debugger toggles
   useEffect(() => {
@@ -336,15 +352,11 @@ export function App() {
     const shouldDebounce =
       Boolean(prevDeps) &&
       prevDeps!.baseFrames === baseFrames &&
-      prevDeps!.rawNeedsNormals === rawNeedsNormals &&
-      prevDeps!.rawNeedsAlphaMask === rawNeedsAlphaMask &&
       isDebouncedConfigChange(prevDeps!.config, pipelineConfig);
 
     lastPipelineDepsRef.current = {
       baseFrames,
       config: pipelineConfig,
-      rawNeedsNormals,
-      rawNeedsAlphaMask,
       actionLabel: displayActionLabel,
     };
 
@@ -355,11 +367,13 @@ export function App() {
       return;
     }
 
-    if (!baseFrames.some((f) => Boolean(f.normalized?.url || f.normalized?.imageData))) {
+    if (baseFrames.length === 0) {
       setProcessedFrames([]);
       setQaReport(EMPTY_QA);
       return;
     }
+    // Slots exist but none loaded: let the pipeline run so enabled-empty
+    // slots surface as named QA failures instead of hiding (audit P1-1).
 
     let cancelled = false;
     const execute = async () => {
@@ -414,10 +428,6 @@ export function App() {
         const res = await runPixelPipelineForFrames(
           framesForPipeline,
           pipelineConfig,
-          {
-            includeRawNormals: rawNeedsNormals,
-            includeRawAlphaMask: rawNeedsAlphaMask,
-          },
         );
         if (cancelled || seq !== pipelineRunSeqRef.current) return;
         setProcessedFrames(res.frames);
@@ -448,13 +458,37 @@ export function App() {
     return () => {
       cancelled = true;
     };
-  }, [
-    baseFrames,
-    displayActionLabel,
-    pipelineConfig,
-    rawNeedsNormals,
-    rawNeedsAlphaMask,
-  ]);
+  }, [baseFrames, displayActionLabel, pipelineConfig]);
+
+  // Ensure-on-view (audit P1-12): fill alpha/normal layers only when the
+  // current render mode needs them, without re-running the pipeline.
+  useEffect(() => {
+    if (processedFrames.length === 0) return;
+    const needNormals =
+      pipelineConfig.normalsEnabled &&
+      (renderMode === 'normals' || renderMode === 'lit');
+    const needAlpha = renderMode === 'alpha';
+    if (!needNormals && !needAlpha) return;
+    let cancelled = false;
+    void (async () => {
+      let frames = processedFrames;
+      if (needNormals) {
+        frames = await ensureNormalsForFrameItems(frames, pipelineConfig);
+      }
+      if (needAlpha) {
+        frames = await ensureAlphaMasksForFrameItems(frames);
+      }
+      if (
+        !cancelled &&
+        frames.some((frame, i) => frame !== processedFrames[i])
+      ) {
+        setProcessedFrames(frames);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [processedFrames, renderMode, pipelineConfig]);
 
   const handleReturnHome = useCallback(() => {
     abortRef.current?.abort();
@@ -757,12 +791,13 @@ export function App() {
     const actionForRun = displayActionLabel;
     const pivotNormalizeForRun = pipelineConfig.pivotNormalize;
     setPendingFrames(new Set(manifest.map((c) => c.key)));
-    setPhaseLabel(`Drawing ${spec.label} sprite sheet (${spec.sheetCallCount} call)...`);
+    setPhaseLabel(`Drawing ${spec.label} sprite sheet (${formatCallCost(spec.sheetCallCount)})...`);
 
     try {
       const srcData = await resolveSourceBase64(source);
       if (controller.signal.aborted) return;
 
+      beginGenerationRun(spec.sheetCallCount);
       const sheetResult = await generateSheetGrid({
         referenceBase64: srcData.base64,
         referenceMimeType: srcData.mimeType,
@@ -771,6 +806,7 @@ export function App() {
         actionLabel: actionForRun,
         signal: controller.signal,
       });
+      recordUpstreamAttempts(sheetResult.attempts);
       if (controller.signal.aborted) return;
 
       setPhaseLabel(`Slicing ${spec.label} cells & running QA...`);
@@ -865,6 +901,7 @@ export function App() {
       const pivotNormalizeForRun = pipelineConfig.pivotNormalize;
 
       setPendingFrames(new Set(manifest.map((c) => c.key)));
+      beginGenerationRun(spec.chainingCallCount);
       setPhaseLabel(`Drawing idle anchor (1/${spec.chainingCallCount})...`);
 
       try {
@@ -881,6 +918,7 @@ export function App() {
             actionLabel: actionForRun,
             signal: controller.signal,
           });
+          recordUpstreamAttempts(idleResult.attempts);
           if (controller.signal.aborted) return;
 
           rawFramesRef.current = {
@@ -907,7 +945,7 @@ export function App() {
           );
           setPendingFrames(new Set(CHAINING_BEAT2_FRAMES));
           setPhaseLabel(
-            `Drawing walk & ${actionForRun.toLowerCase()} (3 calls)...`,
+            `Drawing walk & ${actionForRun.toLowerCase()} (${formatCallCost(CHAINING_BEAT2_FRAMES.length)})...`,
           );
 
           const failures: string[] = [];
@@ -925,6 +963,7 @@ export function App() {
                   actionLabel: actionForRun,
                   signal: controller.signal,
                 });
+                recordUpstreamAttempts(res.attempts);
                 if (controller.signal.aborted) return;
 
                 rawFramesRef.current = {
@@ -999,6 +1038,7 @@ export function App() {
           actionLabel: actionForRun,
           signal: controller.signal,
         });
+        recordUpstreamAttempts(anchorResult.attempts);
         if (controller.signal.aborted) return;
 
         rawFramesRef.current = {
@@ -1051,6 +1091,7 @@ export function App() {
                   actionLabel: actionForRun,
                   signal: controller.signal,
                 });
+                recordUpstreamAttempts(res.attempts);
                 if (controller.signal.aborted) return;
                 rawFramesRef.current = {
                   ...rawFramesRef.current,
@@ -1163,6 +1204,7 @@ export function App() {
         frameKey === 'jump' ? actionForRun : FRAME_LABELS[frameKey];
 
       setPendingFrames(new Set([frameKey]));
+      beginGenerationRun(1);
       setPhaseLabel(`Redrawing ${frameTitle.toLowerCase()}...`);
 
       try {
@@ -1195,6 +1237,7 @@ export function App() {
           actionLabel: actionForRun,
           signal: controller.signal,
         });
+        recordUpstreamAttempts(res.attempts);
         if (controller.signal.aborted) return;
 
         rawFramesRef.current = {
@@ -1259,6 +1302,7 @@ export function App() {
 
       setNotice(null);
       setPendingCellRegen(null);
+      beginGenerationRun(1);
       setIsRegeneratingCell(true);
 
       abortRef.current?.abort();
@@ -1272,12 +1316,16 @@ export function App() {
         const charRef = await resolveSourceBase64(source);
         if (controller.signal.aborted) return;
 
-        // Reference 2: current N×N sprite sheet composed from normalized/active frames
+        // Reference 2: CURRENT sheet — enabled frames only, processed layer
+        // first so manual edits/offsets/palette lock are reflected (P1-9).
         const sheetImages: Record<string, HTMLImageElement | string | undefined> =
           {};
         for (const frame of displayFrames) {
-          const layer = frame.normalized ?? getActiveFrameLayer(frame, true);
-          const srcRef = layer?.image ?? layer?.url;
+          if (!frame.enabled) continue;
+          const layer = getActiveFrameLayer(frame, true);
+          const srcRef = layer?.imageData
+            ? imageDataToDataUrl(layer.imageData)
+            : (layer?.image ?? layer?.url);
           if (srcRef) {
             sheetImages[String(frame.key)] = srcRef;
           }
@@ -1299,6 +1347,7 @@ export function App() {
           actionLabel: actionForRun,
           signal: controller.signal,
         });
+        recordUpstreamAttempts(regenRes.attempts);
         if (controller.signal.aborted) return;
 
         // Normalize the single returned 1:1 cell without mutating any existing store frames
@@ -1348,9 +1397,18 @@ export function App() {
         const normImgData = createImageDataFromImage(normImg);
         if (controller.signal.aborted) return;
 
-        // Gather existing sheet cell normalized buffers for ±20% height scale-check warning
+        // ±20% scale check on the RAW candidate before normalization
+        // (P1-9): a lone-frame normalize anchors height by construction,
+        // so measuring the normalized candidate is tautological. Median
+        // excludes the target frame itself and disabled/empty slots.
+        const rawCandidateImg = await loadImageElement(
+          `data:${regenRes.mimeType};base64,${regenRes.base64}`,
+        );
+        if (controller.signal.aborted) return;
+        const rawCandidateData = createImageDataFromImage(rawCandidateImg);
         const existingNormBuffers: ImageData[] = [];
         for (const frame of displayFrames) {
+          if (!frame.enabled || frame.id === targetFrame.id) continue;
           if (frame.normalized?.imageData) {
             existingNormBuffers.push(frame.normalized.imageData);
           } else if (frame.normalized?.image) {
@@ -1363,12 +1421,24 @@ export function App() {
           }
         }
         const scaleCheck = evaluateRegenScaleCheck(
-          normImgData,
+          rawCandidateData,
           existingNormBuffers,
         );
 
-        // Build preview against the existing locked sheet palette (no k-means re-fit!)
-        const lockedPaletteHex = [...qaReport.activePalette];
+        // Locked palette from config/pipeline (full set), not the top-64
+        // QA sample. Palette 'none' means NO lock — say so, don't silently
+        // quantize the regen to 64 colours (P1-9).
+        const lockedPaletteHex =
+          pipelineConfig.paletteId === 'none'
+            ? []
+            : [...(qaReport.lockedPalette ?? [])];
+        if (pipelineConfig.enabled && pipelineConfig.paletteId === 'none') {
+          const note =
+            'No palette locked (palette: none) — regenerated cell is not palette-quantized.';
+          scaleCheck.warning = scaleCheck.warning
+            ? `${scaleCheck.warning} ${note}`
+            : note;
+        }
         const previewImageData = pipelineConfig.enabled
           ? processSingleCellWithLockedPalette({
               candidateNormalized: normImgData,
@@ -1427,7 +1497,7 @@ export function App() {
       gridSize,
       isBusy,
       pipelineConfig,
-      qaReport.activePalette,
+      qaReport.lockedPalette,
       resolveSourceBase64,
       retryCountdownSec,
       source,
@@ -1458,9 +1528,13 @@ export function App() {
         ? replaced.processedCandidate
         : pending.normalizedImageData;
 
-      const alphaMask = generateAlphaDiagnosticMask(finalTargetBuf);
-      const alphaUrl = imageDataToDataUrl(alphaMask);
-      const alphaImg = await loadImageElement(alphaUrl);
+      // Demand-gated (audit P1-12): ensure-on-view fills these later.
+      const wantAlpha = renderMode === 'alpha';
+      const alphaMask = wantAlpha
+        ? generateAlphaDiagnosticMask(finalTargetBuf)
+        : null;
+      const alphaUrl = alphaMask ? imageDataToDataUrl(alphaMask) : '';
+      const alphaImg = alphaMask ? await loadImageElement(alphaUrl) : null;
 
       const processedUrl = pipelineConfig.enabled
         ? imageDataToDataUrl(replaced.processedCandidate)
@@ -1491,20 +1565,25 @@ export function App() {
                 isPixelArt: true,
               }
             : null,
-          alpha: {
-            url: alphaUrl,
-            width: alphaMask.width,
-            height: alphaMask.height,
-            image: alphaImg,
-            imageData: alphaMask,
-            isPixelArt: pipelineConfig.enabled,
-          },
+          alpha: alphaMask
+            ? {
+                url: alphaUrl,
+                width: alphaMask.width,
+                height: alphaMask.height,
+                image: alphaImg,
+                imageData: alphaMask,
+                isPixelArt: pipelineConfig.enabled,
+              }
+            : null,
           normal: null,
           manualEdit: null,
         };
       });
 
-      if (pipelineConfig.normalsEnabled) {
+      if (
+        pipelineConfig.normalsEnabled &&
+        (renderMode === 'normals' || renderMode === 'lit')
+      ) {
         const targetOnly = committedProcessed.filter(
           (f) => f.id === pending.frameId,
         );
@@ -1565,7 +1644,7 @@ export function App() {
           : 'Could not commit regenerated cell.';
       setNotice({ kind: 'error', message: detail });
     }
-  }, [displayFrames, pendingCellRegen, pipelineConfig]);
+  }, [displayFrames, pendingCellRegen, pipelineConfig, renderMode]);
 
   const handleRejectPendingCell = useCallback(() => {
     setPendingCellRegen(null);
@@ -2215,9 +2294,9 @@ export function App() {
                 </div>
                 <p className="field-hint grid-tradeoff-note">
                   Raw 1024px cell size: 2×2 = 512px · 3×3 = 341px · 4×4 = 256px.
-                  Sheet: {getGridSpec(gridSize).sheetCallCount} call · Cell regen:{' '}
-                  {CELL_REGEN_CALL_COUNT} call · Chaining:{' '}
-                  {getGridSpec(gridSize).chainingCallCount} calls.
+                  Sheet: {formatCallCost(getGridSpec(gridSize).sheetCallCount)} ·
+                  Cell regen: {formatCallCost(CELL_REGEN_CALL_COUNT)} · Chaining:{' '}
+                  {formatCallCost(getGridSpec(gridSize).chainingCallCount)}.
                 </p>
               </div>
 
@@ -2238,7 +2317,7 @@ export function App() {
                   }}
                 >
                   {getGridSpec(gridSize).label} Sheet (
-                  {getGridSpec(gridSize).sheetCallCount} call)
+                  {formatCallCost(getGridSpec(gridSize).sheetCallCount)})
                 </button>
                 <button
                   type="button"
@@ -2251,7 +2330,7 @@ export function App() {
                     setGenerationMode('chaining');
                   }}
                 >
-                  Chaining ({getGridSpec(gridSize).chainingCallCount} calls)
+                  Chaining ({formatCallCost(getGridSpec(gridSize).chainingCallCount)})
                 </button>
               </div>
 
@@ -2274,12 +2353,12 @@ export function App() {
                 ) : generationMode === 'sheet-2x2' ? (
                   <span>
                     Generate {getGridSpec(gridSize).label} sheet (
-                    {getGridSpec(gridSize).sheetCallCount} call)
+                    {formatCallCost(getGridSpec(gridSize).sheetCallCount)})
                   </span>
                 ) : (
                   <span>
                     Generate {getGridSpec(gridSize).label} chained (
-                    {getGridSpec(gridSize).chainingCallCount} calls)
+                    {formatCallCost(getGridSpec(gridSize).chainingCallCount)})
                   </span>
                 )}
               </button>
@@ -2289,6 +2368,16 @@ export function App() {
                   <strong>Quota cooldown: {retryCountdownSec}s remaining.</strong> Your
                   character input, frames, and pipeline settings are preserved.
                 </div>
+              )}
+
+              {lastGenerationCost && lastGenerationCost.upstreamAttempts > 0 && (
+                <p className="field-hint" role="status">
+                  Last run: {lastGenerationCost.logicalCalls} call
+                  {lastGenerationCost.logicalCalls === 1 ? '' : 's'} ·{' '}
+                  {lastGenerationCost.upstreamAttempts} upstream attempt
+                  {lastGenerationCost.upstreamAttempts === 1 ? '' : 's'}{' '}
+                  (includes server retries)
+                </p>
               )}
 
               {notice && (
@@ -2518,7 +2607,7 @@ export function App() {
               />
             )}
 
-            {(hasAnySprite || qaReport.status === 'error') && (
+            {(hasAnySprite || qaReport.status === 'error' || qaReport.frameCount > 0) && (
               <PipelineQaBar
                 qa={qaReport}
                 gridAdherence={gridAdherence}

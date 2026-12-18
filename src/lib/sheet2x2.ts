@@ -169,6 +169,16 @@ export const SHEET_2X2_CALL_COUNT = 1;
 export const CELL_REGEN_CALL_COUNT = 1;
 
 /**
+ * Honest cost label (audit P1-2): logical calls plus worst-case billed
+ * upstream attempts (server cap 3 per call, mirror of
+ * MAX_UPSTREAM_ATTEMPTS in server/spriteApi.ts — keep in sync).
+ */
+export const MAX_UPSTREAM_ATTEMPTS_PER_CALL = 3;
+export function formatCallCost(logicalCalls: number): string {
+  return `${logicalCalls} call${logicalCalls === 1 ? '' : 's'} · up to ${logicalCalls * MAX_UPSTREAM_ATTEMPTS_PER_CALL} attempts`;
+}
+
+/**
  * Beat 2 frame list for the stock two-beat chaining generator (2×2).
  * Exported here so both App.tsx and UI quota badges compute the exact
  * call count (`1 + CHAINING_BEAT2_FRAMES.length` = 4 calls) from code.
@@ -543,7 +553,7 @@ export function analyzeGridAdherence(
   const warnings: string[] = [];
   if (bleedCellIndices.length > spec.bleedWarnThreshold) {
     warnings.push(
-      `Grid bleed across internal divider in ${bleedCellIndices.length} cell${bleedCellIndices.length === 1 ? '' : 's'} — try ${spec.label} Chaining fallback (${spec.chainingCallCount} calls) or regenerate affected cells.`,
+      `Grid bleed across internal divider in ${bleedCellIndices.length} cell${bleedCellIndices.length === 1 ? '' : 's'} — try ${spec.label} Chaining fallback (${formatCallCost(spec.chainingCallCount)}) or regenerate affected cells.`,
     );
   }
   if (baselineVariancePx > 12) {
@@ -588,20 +598,28 @@ export function evaluateRegenScaleCheck(
   candidate: ImageData,
   sheetCells: readonly ImageData[],
 ): ScaleCheckResult {
+  // Compare bbox height as a fraction of frame height (audit P1-9): the
+  // candidate is measured RAW (pre-normalization, e.g. 1024px) against
+  // existing normalized cells (256px), so raw pixel heights are not
+  // comparable — and a pre-normalized candidate would match by construction.
   const candBounds = measureImageDataBounds(candidate);
   const candidateHeightPx =
     candBounds.opaquePixels > 0 ? candBounds.height : 0;
+  const candidateRatio =
+    candidateHeightPx > 0 && candidate.height > 0
+      ? candidateHeightPx / candidate.height
+      : 0;
 
-  const heights = sheetCells
-    .map((cell) => measureImageDataBounds(cell))
-    .filter((b) => b.opaquePixels > 0)
-    .map((b) => b.height)
+  const ratios = sheetCells
+    .map((cell) => ({ cell, bounds: measureImageDataBounds(cell) }))
+    .filter(({ bounds }) => bounds.opaquePixels > 0)
+    .map(({ cell, bounds }) => bounds.height / cell.height)
     .sort((a, b) => a - b);
 
-  if (heights.length === 0 || candidateHeightPx === 0) {
+  if (ratios.length === 0 || candidateHeightPx === 0) {
     return {
       candidateHeightPx,
-      sheetMedianHeightPx: heights[0] ?? 0,
+      sheetMedianHeightPx: 0,
       deltaPct: 0,
       warning:
         candidateHeightPx === 0
@@ -610,25 +628,22 @@ export function evaluateRegenScaleCheck(
     };
   }
 
-  const mid = Math.floor(heights.length / 2);
-  const sheetMedianHeightPx =
-    heights.length % 2 === 1
-      ? heights[mid]
-      : (heights[mid - 1] + heights[mid]) / 2;
+  const mid = Math.floor(ratios.length / 2);
+  const medianRatio =
+    ratios.length % 2 === 1
+      ? ratios[mid]
+      : (ratios[mid - 1] + ratios[mid]) / 2;
+  // Express the median in candidate-frame pixels for display.
+  const sheetMedianHeightPx = medianRatio * candidate.height;
 
   const deltaPct =
-    sheetMedianHeightPx > 0
-      ? Number(
-          (
-            ((candidateHeightPx - sheetMedianHeightPx) / sheetMedianHeightPx) *
-            100
-          ).toFixed(1),
-        )
+    medianRatio > 0
+      ? Number((((candidateRatio - medianRatio) / medianRatio) * 100).toFixed(1))
       : 0;
 
   const warning =
     Math.abs(deltaPct) > 20
-      ? `Scale check warning: regenerated cell height (${candidateHeightPx}px) is ${deltaPct > 0 ? '+' : ''}${deltaPct}% vs. sheet median (${Math.round(sheetMedianHeightPx)}px). Squash-and-stretch poses may vary — review with onion skin before accepting.`
+      ? `Scale check warning: regenerated cell height (${candidateHeightPx}px of ${candidate.height}px frame) is ${deltaPct > 0 ? '+' : ''}${deltaPct}% vs. sheet median (${Math.round(sheetMedianHeightPx)}px at this frame size). Squash-and-stretch poses may vary — review with onion skin before accepting.`
       : null;
 
   return {
@@ -643,7 +658,7 @@ function imageDataToPngBase64(imgData: ImageData): string {
   const canvas = document.createElement('canvas');
   canvas.width = imgData.width;
   canvas.height = imgData.height;
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.putImageData(imgData, 0, 0);
   const dataUrl = canvas.toDataURL('image/png');
@@ -672,7 +687,7 @@ export async function decodeAndSliceSheetGrid(
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
@@ -730,7 +745,7 @@ export async function composeCurrentSheetGridBase64(
   const canvas = document.createElement('canvas');
   canvas.width = resolvedCellSize * gridSize;
   canvas.height = resolvedCellSize * gridSize;
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
 

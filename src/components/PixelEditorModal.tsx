@@ -137,7 +137,7 @@ function decodeLayerToImageData(frame: SpriteFrameItem): ImageData | null {
   const c = document.createElement('canvas');
   c.width = w;
   c.height = h;
-  const cCtx = c.getContext('2d', { willReadFrequently: true });
+  const cCtx = c.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!cCtx) return null;
   cCtx.imageSmoothingEnabled = false;
   cCtx.drawImage(imgEl, 0, 0, w, h);
@@ -154,14 +154,14 @@ function drawTintedOnionGhost(
   const srcCanvas = document.createElement('canvas');
   srcCanvas.width = ghostData.width;
   srcCanvas.height = ghostData.height;
-  const sCtx = srcCanvas.getContext('2d');
+  const sCtx = srcCanvas.getContext('2d', { colorSpace: 'srgb' });
   if (!sCtx) return;
   sCtx.putImageData(ghostData, 0, 0);
 
   const tintCanvas = document.createElement('canvas');
   tintCanvas.width = ghostData.width;
   tintCanvas.height = ghostData.height;
-  const tCtx = tintCanvas.getContext('2d');
+  const tCtx = tintCanvas.getContext('2d', { colorSpace: 'srgb' });
   if (!tCtx) return;
   tCtx.imageSmoothingEnabled = false;
   tCtx.drawImage(srcCanvas, 0, 0);
@@ -252,7 +252,7 @@ export function PixelStudioWorkspace({
     const canvas = canvasRef.current;
     const img = workingRef.current;
     if (!canvas || !img) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
     if (!ctx) return;
 
     const cw = canvas.width;
@@ -286,7 +286,7 @@ export function PixelStudioWorkspace({
     const tmp = document.createElement('canvas');
     tmp.width = w;
     tmp.height = h;
-    const tCtx = tmp.getContext('2d');
+    const tCtx = tmp.getContext('2d', { colorSpace: 'srgb' });
     if (tCtx) {
       tCtx.putImageData(img, 0, 0);
       ctx.imageSmoothingEnabled = false;

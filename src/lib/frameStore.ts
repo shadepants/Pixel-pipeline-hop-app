@@ -444,6 +444,18 @@ export function isFrameLastEnabled(
   return matchesFrameTarget(enabled[0], target);
 }
 
+/** A slot actually carrying an image (vs an enabled-but-empty slot). */
+export function isFrameLoaded(frame: SpriteFrameItem): boolean {
+  return Boolean(
+    frame.raw?.base64 ||
+      frame.normalized?.imageData ||
+      frame.normalized?.url ||
+      frame.processed?.imageData ||
+      frame.processed?.url ||
+      frame.manualEdit,
+  );
+}
+
 export function canDisableFrame(
   frames: readonly SpriteFrameItem[],
   target: number | string,
@@ -451,7 +463,16 @@ export function canDisableFrame(
   const found = frames.find((f) => matchesFrameTarget(f, target));
   if (!found) return false;
   if (!found.enabled) return true;
-  return frames.filter((f) => f.enabled).length > 1;
+  if (frames.filter((f) => f.enabled).length <= 1) return false;
+  // Never disable the only enabled+loaded frame (audit P1-1): enabled-empty
+  // slots export blank, so they don't count as a remaining frame.
+  if (
+    isFrameLoaded(found) &&
+    frames.filter((f) => f.enabled && isFrameLoaded(f)).length <= 1
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function setFrameEnabled(
@@ -464,8 +485,9 @@ export function setFrameEnabled(
   const current = frames[idx];
   if (current.enabled === enabled) return [...frames];
 
-  // Guard: never disable the last enabled frame
-  if (!enabled && frames.filter((f) => f.enabled).length <= 1) {
+  // Guard: never disable the last enabled frame, nor the only
+  // enabled+loaded frame when the rest are enabled-but-empty (P1-1).
+  if (!enabled && !canDisableFrame(frames, target)) {
     return [...frames];
   }
 
@@ -1114,4 +1136,22 @@ export function redoFrameHistory(
       future: history.future.slice(1),
     },
   };
+}
+
+/**
+ * GIF frame order (audit P1-10): the walk cycle from the export plan
+ * (2x2: walk1 -> idle -> walk2 -> idle, duplicated idle included), not raw
+ * store order. Falls back to enabled store order when there is no walk
+ * animation with at least 2 frames.
+ */
+export function resolveGifFrameOrder(
+  frames: readonly SpriteFrameItem[],
+  actionLabel?: string,
+): SpriteFrameItem[] {
+  const plan = resolveExportPlan(frames, actionLabel);
+  const walk = plan.animations.find((a) => a.name === 'walk');
+  if (walk && walk.frames.length >= 2) {
+    return walk.frames.map((d) => d.item);
+  }
+  return plan.enabledFrames.map((d) => d.item);
 }

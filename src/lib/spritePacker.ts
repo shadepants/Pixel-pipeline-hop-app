@@ -66,7 +66,7 @@ export async function prepareUploadImage(
     const canvas = document.createElement('canvas');
     canvas.width = targetW;
     canvas.height = targetH;
-    const ctx = canvas.getContext('2d', { alpha: true });
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
     ctx.clearRect(0, 0, targetW, targetH);
     ctx.globalCompositeOperation = 'source-over';
@@ -100,7 +100,7 @@ export async function fetchUrlAsBase64(
 }
 
 export function measureAlphaBounds(canvas: HTMLCanvasElement): AlphaBounds {
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!ctx) {
     return {
       minX: 0,
@@ -181,7 +181,7 @@ async function decodeRawBase64Frame(
   const canvas = document.createElement('canvas');
   canvas.width = img.naturalWidth || 1024;
   canvas.height = img.naturalHeight || 1024;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0);
@@ -204,7 +204,7 @@ function renderNormalizedFrame(
   const out = document.createElement('canvas');
   out.width = FRAME_SIZE;
   out.height = FRAME_SIZE;
-  const ctx = out.getContext('2d', { alpha: true });
+  const ctx = out.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
 
   ctx.clearRect(0, 0, FRAME_SIZE, FRAME_SIZE);
@@ -365,7 +365,7 @@ export async function normalizeManifestFrames(
         const canvas = document.createElement('canvas');
         canvas.width = img.naturalWidth || 1024;
         canvas.height = img.naturalHeight || 1024;
-        const ctx = canvas.getContext('2d', { willReadFrequently: true });
+        const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
         if (!ctx) throw new Error('Canvas 2D context unavailable.');
         ctx.clearRect(0, 0, canvas.width, canvas.height);
         ctx.drawImage(img, 0, 0);
@@ -406,7 +406,7 @@ export async function normalizeManifestFrames(
       const out = document.createElement('canvas');
       out.width = FRAME_SIZE;
       out.height = FRAME_SIZE;
-      const ctx = out.getContext('2d', { alpha: true });
+      const ctx = out.getContext('2d', { colorSpace: 'srgb', alpha: true });
       if (!ctx) throw new Error('Canvas 2D context unavailable.');
       ctx.clearRect(0, 0, FRAME_SIZE, FRAME_SIZE);
       ctx.globalCompositeOperation = 'source-over';
@@ -488,7 +488,7 @@ async function renderSpriteSheetCanvas(
   const sheet = document.createElement('canvas');
   sheet.width = FRAME_SIZE * FRAME_ORDER.length;
   sheet.height = FRAME_SIZE;
-  const ctx = sheet.getContext('2d', { alpha: true });
+  const ctx = sheet.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, sheet.width, sheet.height);
   ctx.globalCompositeOperation = 'source-over';
@@ -497,8 +497,12 @@ async function renderSpriteSheetCanvas(
 
   for (let i = 0; i < FRAME_ORDER.length; i += 1) {
     const key = FRAME_ORDER[i];
-    const asset: SpriteFrameAsset | undefined = sprites[key] ?? sprites.idle;
-    if (!asset) continue;
+    const asset: SpriteFrameAsset | undefined = sprites[key];
+    if (!asset) {
+      // Never silently duplicate idle into a missing slot (audit P1-10).
+      console.warn(`[sprite-hop] export: missing legacy frame "${key}", cell left blank.`);
+      continue;
+    }
     const img = asset.image ?? (await loadImageElement(asset.url));
     const scale = Math.min(
       FRAME_SIZE / Math.max(1, img.naturalWidth || FRAME_SIZE),

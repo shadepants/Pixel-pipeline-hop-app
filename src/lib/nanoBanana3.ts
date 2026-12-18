@@ -3,8 +3,9 @@ import type { GameView, GridSize, SpriteFrameKey } from '../types.ts';
 export const IMAGE_MODEL = 'gemini-nano-banana-3';
 
 const GENERATE_FRAME_ENDPOINT = '/api/generate-frame';
-const REQUEST_TIMEOUT_MS = 135_000;
-const MAX_NETWORK_RETRIES = 1;
+// Above the server's 150s total upstream deadline so the client never
+// times out (and potentially re-bills on manual retry) mid-generation.
+const REQUEST_TIMEOUT_MS = 165_000;
 
 export type ApiPose = 'idle' | 'walk1' | 'walk2' | 'action';
 
@@ -12,12 +13,27 @@ export interface GeneratedSpriteImage {
   base64: string;
   mimeType: string;
   model: string;
+  /** Real billed upstream attempts for this logical call (server-reported). */
+  attempts?: number;
+}
+
+/** Mirror of server MAX_UPSTREAM_ATTEMPTS (server/spriteApi.ts). */
+export const MAX_UPSTREAM_ATTEMPTS_PER_CALL = 3;
+
+export function parseAttempts(raw: unknown): number | undefined {
+  return typeof raw === 'number' &&
+    Number.isInteger(raw) &&
+    raw >= 1 &&
+    raw <= MAX_UPSTREAM_ATTEMPTS_PER_CALL
+    ? raw
+    : undefined;
 }
 
 export class NanoBananaApiError extends Error {
   readonly status?: number;
   readonly isRetryable: boolean;
   readonly retryAfterSeconds?: number;
+  readonly attempts?: number;
 
   constructor(
     message: string,
@@ -25,6 +41,7 @@ export class NanoBananaApiError extends Error {
       status?: number;
       isRetryable?: boolean;
       retryAfterSeconds?: number;
+      attempts?: number;
     } = {},
   ) {
     super(message);
@@ -32,6 +49,7 @@ export class NanoBananaApiError extends Error {
     this.status = options.status;
     this.isRetryable = Boolean(options.isRetryable);
     this.retryAfterSeconds = options.retryAfterSeconds;
+    this.attempts = options.attempts;
   }
 }
 
@@ -63,18 +81,6 @@ export function parseRetryAfterSeconds(
   return undefined;
 }
 
-function isTransientNetworkError(err: unknown): boolean {
-  if (!(err instanceof Error)) return false;
-  if (err.name === 'AbortError') return false;
-  const msg = err.message.toLowerCase();
-  return (
-    msg.includes('failed to fetch') ||
-    msg.includes('networkerror') ||
-    msg.includes('load failed') ||
-    msg.includes('fetch failed')
-  );
-}
-
 function isJsonResponse(response: Response): boolean {
   const ct = response.headers.get('content-type') || '';
   return ct.toLowerCase().includes('application/json');
@@ -82,7 +88,7 @@ function isJsonResponse(response: Response): boolean {
 
 async function readErrorPayload(
   response: Response,
-): Promise<{ message?: string; retryable?: boolean }> {
+): Promise<{ message?: string; retryable?: boolean; attempts?: number }> {
   if (!isJsonResponse(response)) {
     return {};
   }
@@ -90,33 +96,17 @@ async function readErrorPayload(
     const parsed = (await response.json()) as {
       error?: unknown;
       retryable?: unknown;
+      attempts?: unknown;
     };
     const message =
       typeof parsed?.error === 'string' && parsed.error.trim()
         ? parsed.error.trim()
         : undefined;
     const retryable = Boolean(parsed?.retryable);
-    return { message, retryable };
+    return { message, retryable, attempts: parseAttempts(parsed?.attempts) };
   } catch {
     return {};
   }
-}
-
-function sleepWithAbort(ms: number, signal?: AbortSignal): Promise<void> {
-  if (signal?.aborted) {
-    return Promise.reject(new DOMException('Aborted', 'AbortError'));
-  }
-  return new Promise((resolve, reject) => {
-    const timer = globalThis.setTimeout(() => {
-      signal?.removeEventListener('abort', onAbort);
-      resolve();
-    }, ms);
-    const onAbort = () => {
-      globalThis.clearTimeout(timer);
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-    signal?.addEventListener('abort', onAbort, { once: true });
-  });
 }
 
 async function fetchWithTimeout(
@@ -186,59 +176,45 @@ async function postGenerationRequest(
   payload: Record<string, unknown>,
   signal?: AbortSignal,
 ): Promise<GeneratedSpriteImage> {
-  let response: Response | null = null;
-  for (let attempt = 0; attempt <= MAX_NETWORK_RETRIES; attempt += 1) {
-    try {
-      response = await fetchWithTimeout(
-        GENERATE_FRAME_ENDPOINT,
-        {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(payload),
-        },
-        signal,
-      );
-      break;
-    } catch (err) {
-      if (signal?.aborted) {
-        throw err;
-      }
-      const isTimeout = err instanceof Error && err.name === 'TimeoutError';
-      if (isTimeout) {
-        throw new NanoBananaApiError(
-          'Nano Banana 3 timed out. Try generating again.',
-          { isRetryable: true },
-        );
-      }
-      if (attempt < MAX_NETWORK_RETRIES && isTransientNetworkError(err)) {
-        console.warn('[sprite-hop] Transient network error, retrying request:', err);
-        await sleepWithAbort(700, signal);
-        continue;
-      }
-      throw new NanoBananaApiError(
-        'Network error while reaching the sprite server. Check your connection and try again.',
-        { isRetryable: true },
-      );
+  // NO client auto-retry (audit P1-2): a lost response after the server
+  // already generated would re-POST and double-bill. Server-side retries
+  // are capped and reported via `attempts`.
+  let response: Response;
+  try {
+    response = await fetchWithTimeout(
+      GENERATE_FRAME_ENDPOINT,
+      {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload),
+      },
+      signal,
+    );
+  } catch (err) {
+    if (signal?.aborted) {
+      throw err;
     }
-  }
-
-  if (!response) {
-    throw new NanoBananaApiError('Could not reach the sprite server.', {
-      isRetryable: true,
-    });
+    const isTimeout = err instanceof Error && err.name === 'TimeoutError';
+    throw new NanoBananaApiError(
+      isTimeout
+        ? 'Nano Banana 3 timed out — the generation may still have completed on the server. Retrying may bill another call.'
+        : 'Connection lost while reaching the sprite server — the generation may still have completed on the server. Retrying may bill another call.',
+      { isRetryable: true },
+    );
   }
 
   if (!response.ok) {
     const retryAfterSeconds = parseRetryAfterSeconds(
       response.headers.get('retry-after'),
     );
-    const { message, retryable } = await readErrorPayload(response);
+    const { message, retryable, attempts } = await readErrorPayload(response);
     throw new NanoBananaApiError(
       buildFriendlyErrorMessage(response.status, message, retryAfterSeconds),
       {
         status: response.status,
         isRetryable: retryable || response.status === 429 || response.status >= 500,
         retryAfterSeconds,
+        attempts,
       },
     );
   }
@@ -254,6 +230,7 @@ async function postGenerationRequest(
     mimeType?: unknown;
     data?: unknown;
     model?: unknown;
+    attempts?: unknown;
   };
 
   if (typeof parsed?.data !== 'string' || parsed.data.length === 0) {
@@ -273,6 +250,7 @@ async function postGenerationRequest(
       typeof parsed.model === 'string' && parsed.model
         ? parsed.model
         : IMAGE_MODEL,
+    attempts: parseAttempts(parsed.attempts),
   };
 }
 

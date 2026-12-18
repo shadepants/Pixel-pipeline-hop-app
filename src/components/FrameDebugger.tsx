@@ -13,6 +13,7 @@ import {
 } from '../lib/frameStore.ts';
 import {
   CELL_REGEN_CALL_COUNT,
+  formatCallCost,
   getManifestCellByKeyForGrid,
   getManifestCellForGrid,
 } from '../lib/sheet2x2.ts';
@@ -126,7 +127,7 @@ function drawTintedGhost(
     tintCanvas.width = srcW;
     tintCanvas.height = srcH;
   }
-  const tCtx = tintCanvas.getContext('2d');
+  const tCtx = tintCanvas.getContext('2d', { colorSpace: 'srgb' });
   if (!tCtx) return;
 
   tCtx.clearRect(0, 0, srcW, srcH);
@@ -346,7 +347,7 @@ export function FrameDebugger({
   useEffect(() => {
     const canvas = canvasRef.current;
     if (!canvas) return;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
     if (!ctx) return;
 
     const rect = canvas.getBoundingClientRect();
@@ -802,7 +803,7 @@ export function FrameDebugger({
                 <span>Retry in {retryCountdownSec}s</span>
               ) : (
                 <span>
-                  Regenerate {activeLabel} ({CELL_REGEN_CALL_COUNT} call)
+                  Regenerate {activeLabel} ({formatCallCost(CELL_REGEN_CALL_COUNT)})
                 </span>
               )}
             </button>

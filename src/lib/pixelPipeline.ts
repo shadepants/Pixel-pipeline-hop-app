@@ -50,7 +50,13 @@ export interface PipelineProcessedResult {
 }
 
 export interface RunPixelPipelineOptions {
+  /** Encode normal layers (demand-gated, audit P1-12). Default false. */
+  includeNormals?: boolean;
+  /** Encode alpha-mask layers (demand-gated, audit P1-12). Default false. */
+  includeAlphaMask?: boolean;
+  /** @deprecated use includeNormals */
   includeRawNormals?: boolean;
+  /** @deprecated use includeAlphaMask */
   includeRawAlphaMask?: boolean;
 }
 
@@ -89,7 +95,7 @@ export function createImageDataFromImage(img: HTMLImageElement): ImageData {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true, alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, w, h);
   ctx.globalCompositeOperation = 'source-over';
@@ -101,7 +107,7 @@ export function imageDataToDataUrl(imageData: ImageData): string {
   const canvas = document.createElement('canvas');
   canvas.width = imageData.width;
   canvas.height = imageData.height;
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.putImageData(imageData, 0, 0);
@@ -111,7 +117,7 @@ export function imageDataToDataUrl(imageData: ImageData): string {
 const MAX_NORMAL_CACHE_ENTRIES = 32;
 const normalCache = new Map<
   string,
-  { url: string; image: HTMLImageElement }
+  { url: string; image: HTMLImageElement; imageData: ImageData }
 >();
 
 function makeNormalCacheKey(
@@ -127,7 +133,7 @@ async function getOrComputeNormalAsset(
   sourceUrl: string,
   imgData: ImageData,
   config: PixelPipelineConfig,
-): Promise<{ url: string; image: HTMLImageElement }> {
+): Promise<{ url: string; image: HTMLImageElement; imageData: ImageData }> {
   const cacheKey = makeNormalCacheKey(frameKey, sourceUrl, config);
   const cached = normalCache.get(cacheKey);
   if (cached) {
@@ -144,7 +150,7 @@ async function getOrComputeNormalAsset(
     const oldestKey = normalCache.keys().next().value;
     if (oldestKey) normalCache.delete(oldestKey);
   }
-  const entry = { url, image };
+  const entry = { url, image, imageData: normData };
   normalCache.set(cacheKey, entry);
   return entry;
 }
@@ -655,6 +661,9 @@ export function measureImageDataBounds(img: ImageData): AlphaBounds {
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
       }
     }
   }
@@ -769,14 +778,33 @@ export function alignGroundedFramesBottomCenter(
  * Evaluates true pixel-level QA telemetry across any ordered list of N frames
  * using the exact Phase 1 honest, mode-aware QA gate rules.
  */
+/**
+ * 1x opaque-background gates (audit P1-3). A frame fails when less than
+ * half its border is transparent (clipped/opaque background), or when its
+ * visible pixels form a near-solid rectangle covering >=85% of the frame
+ * (opaque block inset by a thin transparent border — border ratio alone
+ * cannot catch that). Thresholds chosen so a large legitimate sprite
+ * (bbox ~80% of frame) still passes.
+ */
+export const QA_MIN_BORDER_TRANSPARENT_RATIO = 0.5;
+export const QA_OPAQUE_RECT_MIN_FRAME_COVERAGE = 0.85;
+export const QA_OPAQUE_RECT_MIN_BBOX_FILL = 0.98;
+/** Palette 'none' above this many colours is PASS-WITH-WARNING, not PASS. */
+export const QA_UNLOCKED_PALETTE_WARN_COLORS = 48;
+
 export function evaluateFrameEntriesQa(
   entries: ReadonlyArray<{
     key: string;
     role: SpriteFrameRole;
-    imageData: ImageData;
+    /** null = enabled slot with no buffer (missing frame, audit P1-1). */
+    imageData: ImageData | null;
   }>,
   pipelineEnabled: boolean,
-  options?: { paletteCap?: number | null },
+  options?: {
+    paletteCap?: number | null;
+    /** Locked palette hexes; when set, membership is gated, not just count. */
+    paletteColors?: readonly string[] | null;
+  },
 ): PipelineQaReport {
   const paletteCap = options?.paletteCap ?? null;
 
@@ -807,20 +835,33 @@ export function evaluateFrameEntriesQa(
   let totalVisible = 0;
   let totalBorderPixels = 0;
   let transparentBorderPixels = 0;
-  let resolution = entries[0].imageData.width;
+  let resolution = entries.find((e) => e.imageData)?.imageData?.width ?? 0;
   const groundedMaxYs: number[] = [];
   const emptyFrames: string[] = [];
+  const missingFrames: string[] = [];
   const opaqueBorderFrames: string[] = [];
+  const opaqueRectFrames: string[] = [];
+  const frameSizes = new Set<string>();
 
   for (const entry of entries) {
     const img = entry.imageData;
-    resolution = img.width;
+    if (!img) {
+      // Enabled-but-empty slot: exports draw it blank, so QA must fail it
+      // by name instead of silently excluding it (audit P1-1).
+      missingFrames.push(entry.key);
+      emptyFrames.push(entry.key);
+      continue;
+    }
+    frameSizes.add(`${img.width}x${img.height}`);
     const { data, width, height } = img;
     let maxY = -1;
     let frameOpaqueCount = 0;
     let frameVisibleCount = 0;
     let frameBorderTotal = 0;
     let frameBorderTransparent = 0;
+    let minX = width;
+    let minY = height;
+    let maxX = -1;
 
     for (let y = 0; y < height; y += 1) {
       const isBorderRow = y === 0 || y === height - 1;
@@ -847,6 +888,9 @@ export function evaluateFrameEntriesQa(
           fringePixels += 1;
         }
         if (y > maxY) maxY = y;
+        if (x < minX) minX = x;
+        if (x > maxX) maxX = x;
+        if (y < minY) minY = y;
         const hex = rgbToHex(data[off], data[off + 1], data[off + 2]);
         colorCounts.set(hex, (colorCounts.get(hex) ?? 0) + 1);
       }
@@ -855,6 +899,21 @@ export function evaluateFrameEntriesQa(
     if (pipelineEnabled) {
       if (frameOpaqueCount === 0) {
         emptyFrames.push(entry.key);
+      } else {
+        const borderRatio =
+          frameBorderTotal > 0 ? frameBorderTransparent / frameBorderTotal : 1;
+        if (borderRatio < QA_MIN_BORDER_TRANSPARENT_RATIO) {
+          opaqueBorderFrames.push(entry.key);
+        }
+        const bboxW = maxX - minX + 1;
+        const bboxH = maxY - minY + 1;
+        const bboxArea = bboxW * bboxH;
+        if (
+          bboxArea >= QA_OPAQUE_RECT_MIN_FRAME_COVERAGE * width * height &&
+          frameVisibleCount >= QA_OPAQUE_RECT_MIN_BBOX_FILL * bboxArea
+        ) {
+          opaqueRectFrames.push(entry.key);
+        }
       }
     } else {
       if (frameVisibleCount === 0) {
@@ -893,11 +952,17 @@ export function evaluateFrameEntriesQa(
   const warnings: string[] = [];
 
   if (pipelineEnabled) {
-    if (emptyFrames.length === entries.length) {
-      failedConditions.push('All frames are empty (0 opaque pixels).');
-    } else if (emptyFrames.length > 0) {
+    if (missingFrames.length > 0) {
       failedConditions.push(
-        `Empty frame(s) with 0 opaque pixels: ${emptyFrames.join(', ')}.`,
+        `Missing frame(s) — enabled slot(s) with no image, exported blank: ${missingFrames.join(', ')}.`,
+      );
+    }
+    const blankFrames = emptyFrames.filter((k) => !missingFrames.includes(k));
+    if (blankFrames.length === entries.length) {
+      failedConditions.push('All frames are empty (0 opaque pixels).');
+    } else if (blankFrames.length > 0) {
+      failedConditions.push(
+        `Empty frame(s) with 0 opaque pixels: ${blankFrames.join(', ')}.`,
       );
     }
 
@@ -919,13 +984,58 @@ export function evaluateFrameEntriesQa(
       );
     }
 
+    const paletteColors = options?.paletteColors;
+    if (paletteColors && paletteColors.length > 0) {
+      const allowed = new Set(
+        paletteColors.map((hex) => hex.trim().toLowerCase()),
+      );
+      const offPalette = Array.from(colorCounts.keys()).filter(
+        (hex) => !allowed.has(hex.trim().toLowerCase()),
+      );
+      if (offPalette.length > 0) {
+        failedConditions.push(
+          `${offPalette.length} color(s) not in the locked palette (e.g. ${offPalette.slice(0, 4).join(', ')}) — manual edits bypassing the palette lock.`,
+        );
+      }
+    }
+
+    if (opaqueBorderFrames.length > 0) {
+      failedConditions.push(
+        `Less than ${Math.round(QA_MIN_BORDER_TRANSPARENT_RATIO * 100)}% transparent border (clipped or opaque background) on: ${opaqueBorderFrames.join(', ')}.`,
+      );
+    }
+    if (opaqueRectFrames.length > 0) {
+      failedConditions.push(
+        `Near-solid opaque rectangle covering the frame (opaque background, not a sprite silhouette) on: ${opaqueRectFrames.join(', ')}.`,
+      );
+    }
+    if (frameSizes.size > 1) {
+      failedConditions.push(
+        `Mixed frame sizes (${Array.from(frameSizes).join(', ')}) — all frames must share one resolution.`,
+      );
+    } else if (frameSizes.size === 1) {
+      const [only] = Array.from(frameSizes);
+      const [w, h] = only.split('x').map(Number);
+      if (w !== h) {
+        failedConditions.push(`Non-square frame size ${only}.`);
+      }
+    }
+
     warnings.push(...failedConditions);
-    if (paletteCap === null && colorCounts.size > 48) {
+    if (
+      paletteCap === null &&
+      colorCounts.size > QA_UNLOCKED_PALETTE_WARN_COLORS
+    ) {
       warnings.push(
-        `${colorCounts.size} colors detected — lock a shared OKLab palette for consistent 1× pixel sets.`,
+        `${colorCounts.size} colors detected with no palette locked — lock a shared OKLab palette for consistent 1× pixel sets.`,
       );
     }
   } else {
+    if (missingFrames.length > 0) {
+      failedConditions.push(
+        `Missing frame(s) — enabled slot(s) with no image, exported blank: ${missingFrames.join(', ')}.`,
+      );
+    }
     if (emptyFrames.length === entries.length) {
       failedConditions.push('All frames are empty (0 visible pixels).');
     } else if (emptyFrames.length > 0) {
@@ -943,10 +1053,16 @@ export function evaluateFrameEntriesQa(
     warnings.push(...failedConditions);
   }
 
+  const hasUnlockedPaletteWarning =
+    pipelineEnabled &&
+    paletteCap === null &&
+    colorCounts.size > QA_UNLOCKED_PALETTE_WARN_COLORS;
   const status: PipelineQaReport['status'] = pipelineEnabled
-    ? failedConditions.length === 0
-      ? 'pass'
-      : 'fail'
+    ? failedConditions.length > 0
+      ? 'fail'
+      : hasUnlockedPaletteWarning
+        ? 'warn'
+        : 'pass'
     : failedConditions.length > 0
       ? 'fail'
       : 'raw';
@@ -1005,7 +1121,14 @@ export function processFrameItemsBuffers(
     return {
       items: frameItems.map((item) => ({ ...item })),
       framesById: {},
-      qa: evaluateFrameEntriesQa([], config.enabled, { paletteCap }),
+      // Enabled-but-missing slots are named QA failures, not an empty sheet.
+      qa: evaluateFrameEntriesQa(
+        frameItems
+          .filter((item) => item.enabled)
+          .map((item) => ({ key: String(item.key), role: item.role, imageData: null })),
+        config.enabled,
+        { paletteCap },
+      ),
       paletteCap,
     };
   }
@@ -1037,11 +1160,11 @@ export function processFrameItemsBuffers(
     });
 
     const qaTarget = nextItems
-      .filter((item) => item.enabled && Boolean(framesById[item.id]))
+      .filter((item) => item.enabled)
       .map((item) => ({
         key: String(item.key),
         role: item.role,
-        imageData: framesById[item.id],
+        imageData: framesById[item.id] ?? null,
       }));
 
     return {
@@ -1180,17 +1303,24 @@ export function processFrameItemsBuffers(
   });
 
   const qaEntries = nextItems
-    .filter((item) => item.enabled && Boolean(framesById[item.id]))
+    .filter((item) => item.enabled)
     .map((item) => ({
       key: String(item.key),
       role: item.role,
-      imageData: framesById[item.id],
+      imageData: framesById[item.id] ?? null,
     }));
 
   return {
     items: nextItems,
     framesById,
-    qa: evaluateFrameEntriesQa(qaEntries, true, { paletteCap }),
+    qa: {
+      ...evaluateFrameEntriesQa(qaEntries, true, {
+        paletteCap,
+        paletteColors:
+          lockedPalette.length > 0 ? lockedPalette.map((e) => e.hex) : null,
+      }),
+      lockedPalette: lockedPalette.map((e) => e.hex),
+    },
     paletteCap,
   };
 }
@@ -1438,19 +1568,20 @@ export function replaceFrameItemWithLockedPalette(options: {
     .map((item) => ({
       key: String(item.key),
       role: item.role,
-      imageData: config.enabled
-        ? item.processed?.imageData ?? item.normalized?.imageData
-        : item.normalized?.imageData ?? item.raw?.imageData,
-    }))
-    .filter(
-      (
-        e,
-      ): e is { key: string; role: SpriteFrameRole; imageData: ImageData } =>
-        Boolean(e.imageData),
-    );
+      imageData:
+        (config.enabled
+          ? item.processed?.imageData ?? item.normalized?.imageData
+          : item.normalized?.imageData ?? item.raw?.imageData) ?? null,
+    }));
 
   const paletteCap = config.enabled ? resolveConfiguredPaletteCap(config) : null;
-  const qa = evaluateFrameEntriesQa(qaEntries, config.enabled, { paletteCap });
+  const qa = evaluateFrameEntriesQa(qaEntries, config.enabled, {
+    paletteCap,
+    paletteColors:
+      config.enabled && lockedPaletteHex && lockedPaletteHex.length > 0
+        ? lockedPaletteHex
+        : null,
+  });
 
   return {
     items: nextItems,
@@ -1495,6 +1626,45 @@ export async function ensureNormalsForFrameItems(
           width: imgData.width,
           height: imgData.height,
           image: normalAsset.image,
+          imageData: normalAsset.imageData,
+          isPixelArt: Boolean(layer.isPixelArt),
+        },
+      };
+    }),
+  );
+}
+
+/**
+ * Ensures alpha diagnostic masks on demand (audit P1-12), deriving from the
+ * active layer buffer without re-running the pipeline. Returns identical
+ * item references when masks are already present.
+ */
+export async function ensureAlphaMasksForFrameItems(
+  frames: readonly SpriteFrameItem[],
+): Promise<SpriteFrameItem[]> {
+  return Promise.all(
+    frames.map(async (item) => {
+      if (!item.enabled || item.alpha?.url) return item;
+      const layer = getActiveFrameLayer(item, true);
+      if (!layer) return item;
+      const imgData =
+        layer.imageData ??
+        (layer.image
+          ? createImageDataFromImage(layer.image)
+          : layer.url
+            ? createImageDataFromImage(await loadImageElement(layer.url))
+            : null);
+      if (!imgData) return item;
+      const mask = generateAlphaDiagnosticMask(imgData);
+      const url = imageDataToDataUrl(mask);
+      return {
+        ...item,
+        alpha: {
+          url,
+          width: mask.width,
+          height: mask.height,
+          image: await loadImageElement(url),
+          imageData: mask,
           isPixelArt: Boolean(layer.isPixelArt),
         },
       };
@@ -1557,9 +1727,23 @@ export async function runPixelPipelineForFrames(
   if (loadedItems.length === 0) {
     return {
       frames: baseFrames.map((item) => ({ ...item })),
-      qa: evaluateFrameEntriesQa([], config.enabled, {
-        paletteCap: config.enabled ? resolveConfiguredPaletteCap(config) : null,
-      }),
+      // Enabled-but-empty slots fail QA by name (audit P1-1), even when
+      // nothing at all is loaded.
+      qa: evaluateFrameEntriesQa(
+        baseFrames
+          .filter((item) => item.enabled)
+          .map((item) => ({
+            key: String(item.key),
+            role: item.role,
+            imageData: null,
+          })),
+        config.enabled,
+        {
+          paletteCap: config.enabled
+            ? resolveConfiguredPaletteCap(config)
+            : null,
+        },
+      ),
     };
   }
 
@@ -1587,9 +1771,12 @@ export async function runPixelPipelineForFrames(
   );
 
   if (!config.enabled) {
-    const wantAlphaMask = Boolean(options?.includeRawAlphaMask);
+    const wantAlphaMask = Boolean(
+      options?.includeAlphaMask ?? options?.includeRawAlphaMask,
+    );
     const wantNormals = Boolean(
-      config.normalsEnabled && options?.includeRawNormals,
+      config.normalsEnabled &&
+        (options?.includeNormals ?? options?.includeRawNormals),
     );
     const pureRaw = processFrameItemsBuffers(decodedFrames, config);
 
@@ -1647,6 +1834,7 @@ export async function runPixelPipelineForFrames(
             width: imgData.width,
             height: imgData.height,
             image: normalAsset.image,
+            imageData: normalAsset.imageData,
             isPixelArt: false,
           };
         } else {
@@ -1678,13 +1866,28 @@ export async function runPixelPipelineForFrames(
       const url = imageDataToDataUrl(finalImg);
       const image = await loadImageElement(url);
 
-      const alphaMaskUrl = imageDataToDataUrl(
-        generateAlphaDiagnosticMask(finalImg),
-      );
-      const alphaMaskImage = await loadImageElement(alphaMaskUrl);
+      // Demand-gated (audit P1-12): no alpha/normal encodes unless the
+      // current view/export asked for them. Ensure-on-view helpers fill
+      // these later without re-running the pipeline.
+      let alphaLayer: SpriteFrameItem['alpha'] = null;
+      if (options?.includeAlphaMask ?? options?.includeRawAlphaMask) {
+        const alphaMaskUrl = imageDataToDataUrl(
+          generateAlphaDiagnosticMask(finalImg),
+        );
+        alphaLayer = {
+          url: alphaMaskUrl,
+          width: finalImg.width,
+          height: finalImg.height,
+          image: await loadImageElement(alphaMaskUrl),
+          isPixelArt: true,
+        };
+      }
 
       let normalLayer: SpriteFrameItem['normal'] = null;
-      if (config.normalsEnabled) {
+      if (
+        config.normalsEnabled &&
+        (options?.includeNormals ?? options?.includeRawNormals)
+      ) {
         const normalAsset = await getOrComputeNormalAsset(
           item.id,
           url,
@@ -1696,6 +1899,7 @@ export async function runPixelPipelineForFrames(
           width: finalImg.width,
           height: finalImg.height,
           image: normalAsset.image,
+          imageData: normalAsset.imageData,
           isPixelArt: true,
         };
       }
@@ -1711,13 +1915,7 @@ export async function runPixelPipelineForFrames(
           isPixelArt: true,
         },
         normal: normalLayer,
-        alpha: {
-          url: alphaMaskUrl,
-          width: finalImg.width,
-          height: finalImg.height,
-          image: alphaMaskImage,
-          isPixelArt: true,
-        },
+        alpha: alphaLayer,
         bounds: measureImageDataBounds(finalImg),
       };
     }),

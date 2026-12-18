@@ -63,7 +63,7 @@ function createCheckerPatternCanvas(): HTMLCanvasElement {
   const tile = document.createElement('canvas');
   tile.width = 32;
   tile.height = 32;
-  const ctx = tile.getContext('2d');
+  const ctx = tile.getContext('2d', { colorSpace: 'srgb' });
   if (!ctx) return tile;
   ctx.fillStyle = '#F8F6F1';
   ctx.fillRect(0, 0, 32, 32);
@@ -156,7 +156,7 @@ export class TestStageEngine {
 
   constructor(canvas: HTMLCanvasElement, callbacks: TestStageCallbacks = {}) {
     this.canvas = canvas;
-    const ctx = canvas.getContext('2d');
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb' });
     if (!ctx) {
       throw new Error('Could not acquire 2D canvas context.');
     }

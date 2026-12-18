@@ -3,6 +3,7 @@ import { FRAME_SIZE, packAtlasMetadata } from './atlas.ts';
 import {
   type ExportScale,
   renderSheetCanvas,
+  scaleRgbaBufferNearest,
   slugifyAssetName,
 } from './engineExporters.ts';
 import {
@@ -280,6 +281,31 @@ export async function downloadSpriteZipBundle(options: {
 
   for (const desc of plan.enabledFrames) {
     const layer = getActiveFrameLayer(desc.item, true);
+    // Pure buffer path when crisp/exact (audit P1-7).
+    if (
+      layer?.imageData &&
+      (options.crispPixels ||
+        (layer.imageData.width === cellSize && layer.imageData.height === cellSize))
+    ) {
+      const scaled = scaleRgbaBufferNearest(layer.imageData, cellSize);
+      const canvas = document.createElement('canvas');
+      canvas.width = cellSize;
+      canvas.height = cellSize;
+      const ctx = canvas.getContext('2d', {
+        alpha: true,
+        colorSpace: 'srgb',
+        willReadFrequently: true,
+      });
+      if (!ctx) throw new Error('Canvas 2D context unavailable.');
+      ctx.putImageData(
+        new ImageData(scaled.data, scaled.width, scaled.height),
+        0,
+        0,
+      );
+      const pngBytes = await canvasToPngBytes(canvas);
+      enabledFramePngs.push({ descriptor: desc, pngBytes });
+      continue;
+    }
     let img: HTMLImageElement | null = null;
     if (layer?.image) {
       img = layer.image;
@@ -290,7 +316,7 @@ export async function downloadSpriteZipBundle(options: {
     const canvas = document.createElement('canvas');
     canvas.width = cellSize;
     canvas.height = cellSize;
-    const ctx = canvas.getContext('2d', { alpha: true });
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
     ctx.clearRect(0, 0, cellSize, cellSize);
     ctx.globalCompositeOperation = 'source-over';

@@ -66,7 +66,7 @@ async function decodeUrlToImageData(url: string): Promise<ImageData> {
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, w, h);
   ctx.drawImage(img, 0, 0, w, h);
@@ -80,7 +80,7 @@ function imageDataToPng(img: ImageData): {
   const canvas = document.createElement('canvas');
   canvas.width = img.width;
   canvas.height = img.height;
-  const ctx = canvas.getContext('2d', { alpha: true });
+  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.putImageData(img, 0, 0);
   const dataUrl = canvas.toDataURL('image/png');
@@ -217,7 +217,7 @@ export function InputEditorModal({
         canvas.width = rendered.width;
         canvas.height = rendered.height;
       }
-      const ctx = canvas.getContext('2d', { alpha: true });
+      const ctx = canvas.getContext('2d', { colorSpace: 'srgb', alpha: true });
       if (!ctx) return;
 
       ctx.clearRect(0, 0, rendered.width, rendered.height);
@@ -375,7 +375,7 @@ export function InputEditorModal({
     const wc = workCanvasRef.current;
     wc.width = baseState.current.width;
     wc.height = baseState.current.height;
-    const wCtx = wc.getContext('2d', { alpha: true });
+    const wCtx = wc.getContext('2d', { colorSpace: 'srgb', alpha: true });
     if (!wCtx) return;
     wCtx.putImageData(baseState.current, 0, 0);
 
@@ -482,7 +482,7 @@ export function InputEditorModal({
     const wc = workCanvasRef.current;
     const lastPt = lastDrawPtRef.current;
     if (!wc || !lastPt) return;
-    const wCtx = wc.getContext('2d', { alpha: true });
+    const wCtx = wc.getContext('2d', { colorSpace: 'srgb', alpha: true });
     if (!wCtx) return;
 
     const radiusScale = Math.max(1, wc.width / 512);
@@ -523,7 +523,7 @@ export function InputEditorModal({
     if (strokeDirtyRef.current && workCanvasRef.current) {
       strokeDirtyRef.current = false;
       const wc = workCanvasRef.current;
-      const wCtx = wc.getContext('2d', { alpha: true });
+      const wCtx = wc.getContext('2d', { colorSpace: 'srgb', alpha: true });
       if (wCtx) {
         const committed = wCtx.getImageData(0, 0, wc.width, wc.height);
         setHistory((prev) => (prev ? pushHistorySnapshot(prev, committed) : prev));

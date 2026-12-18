@@ -1,4 +1,4 @@
-import { getGridSpec, shouldWarnGridBleed } from '../lib/sheet2x2.ts';
+import { formatCallCost, getGridSpec, shouldWarnGridBleed } from '../lib/sheet2x2.ts';
 import type { GridAdherenceReport, PipelineQaReport } from '../types.ts';
 
 interface PipelineQaBarProps {
@@ -33,6 +33,8 @@ export function PipelineQaBar({
   const badgeLabel =
     qa.status === 'pass'
       ? 'QA PASS'
+      : qa.status === 'warn'
+        ? 'QA PASS — WARNING'
       : qa.status === 'fail'
         ? 'QA FAIL'
         : qa.status === 'error'
@@ -173,7 +175,7 @@ export function PipelineQaBar({
             >
               {retryCountdownSec > 0
                 ? `Retry in ${retryCountdownSec}s`
-                : `Fallback to ${adherenceSpec.label} Chaining (${adherenceSpec.chainingCallCount} calls)`}
+                : `Fallback to ${adherenceSpec.label} Chaining (${formatCallCost(adherenceSpec.chainingCallCount)})`}
             </button>
           )}
         </div>
