@@ -47,15 +47,63 @@ const PLACEHOLDER_KEYS = new Set<string>([
   'REPLACE_ME',
 ]);
 
-export function isProductionRuntime(): boolean {
-  if (process.env.VITE_DEV === 'true' && process.env.NODE_ENV === 'development') {
-    return false;
+export type RuntimeMode = 'production' | 'development' | 'unconfigured';
+
+/**
+ * Fail-closed runtime resolution (audit P1-8). Dev mode requires BOTH
+ * VITE_DEV=true AND NODE_ENV=development (the `npm run dev` script sets
+ * both). Production requires K_SERVICE, APP_URL, or NODE_ENV=production.
+ * Anything else is 'unconfigured' and the server must refuse to start
+ * rather than silently mounting the Vite dev server with an open API.
+ */
+export function resolveRuntimeMode(
+  env: NodeJS.ProcessEnv = process.env,
+): RuntimeMode {
+  if (env.K_SERVICE?.trim() || env.APP_URL?.trim() || env.NODE_ENV === 'production') {
+    return 'production';
   }
-  return Boolean(
-    process.env.K_SERVICE?.trim() ||
-    process.env.APP_URL?.trim() ||
-    process.env.NODE_ENV === 'production',
-  );
+  if (env.VITE_DEV === 'true' && env.NODE_ENV === 'development') {
+    return 'development';
+  }
+  return 'unconfigured';
+}
+
+export function isExplicitDevMode(): boolean {
+  return resolveRuntimeMode() === 'development';
+}
+
+export function isProductionRuntime(): boolean {
+  return resolveRuntimeMode() === 'production';
+}
+
+/**
+ * Number of proxy hops Express should trust for req.ip (audit P0-2).
+ * Assumed topology: AI Studio / Cloud Run, where exactly one Google
+ * front-end hop appends the client IP to X-Forwarded-For, so the default
+ * is 1 and req.ip is that appended address — entries a client prepends
+ * itself are ignored. If a second appending proxy is ever placed in front,
+ * set TRUST_PROXY_HOPS=2; trusting MORE hops than actually append makes
+ * req.ip attacker-controlled and the per-IP limiter spoofable, so when in
+ * doubt trust fewer (limiter buckets get shared, never bypassed).
+ */
+export function parseTrustProxyHops(
+  raw: string | undefined = process.env.TRUST_PROXY_HOPS,
+): number {
+  if (raw === undefined || raw.trim() === '') return 1;
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed) || parsed < 0 || parsed > 5) return 1;
+  return parsed;
+}
+
+export function parsePositiveIntEnv(
+  raw: string | undefined,
+  fallback: number,
+  max: number,
+): number {
+  if (raw === undefined || raw.trim() === '') return fallback;
+  const parsed = Number(raw.trim());
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > max) return fallback;
+  return parsed;
 }
 
 export function isUsableApiKey(raw: string | undefined | null): raw is string {
@@ -251,7 +299,7 @@ export function isAllowedOriginString(rawOrigin: string): boolean {
     return true;
   }
 
-  if (!isProductionRuntime() && !process.env.K_SERVICE?.trim()) {
+  if (isExplicitDevMode()) {
     if (LOCALHOST_DEV_ORIGIN_RE.test(origin)) {
       return true;
     }
@@ -260,6 +308,15 @@ export function isAllowedOriginString(rawOrigin: string): boolean {
   return false;
 }
 
+/**
+ * CSRF defence ONLY — this is not authentication (audit P0-1). Origin,
+ * Referer, and Sec-Fetch-Site are all settable by any non-browser client.
+ * The allowlist stays broad (*.ai.studio, the two run.app patterns) because
+ * AI Studio's preview/deploy origins require it; consequently the paid
+ * generation endpoint must not be publicly reachable outside AI Studio /
+ * platform gating, and the global generation caps in app.ts are the cost
+ * brake that applies regardless of origin or IP.
+ */
 export function isAllowedRequestOrigin(req: Request): boolean {
   const rawOrigin = req.headers.origin;
   if (typeof rawOrigin === 'string' && rawOrigin.trim().length > 0) {
@@ -281,7 +338,7 @@ export function isAllowedRequestOrigin(req: Request): boolean {
     return false;
   }
 
-  return !isProductionRuntime() && !process.env.K_SERVICE?.trim();
+  return isExplicitDevMode();
 }
 
 export function requireAllowedOrigin(
@@ -374,12 +431,15 @@ export function createRateLimiter(options: {
   maxRequests: number;
   maxConcurrent: number;
   maxBuckets?: number;
+  /** Bucket key; defaults to client IP. Global limiter uses a constant. */
+  keyFn?: (req: Request) => string;
 }) {
   const buckets = new Map<string, RateBucket>();
   const maxBuckets = options.maxBuckets ?? 2000;
+  const keyFn = options.keyFn ?? ((req: Request) => req.ip || 'unknown');
 
   return (req: Request, res: Response, next: NextFunction): void => {
-    const ip = req.ip || 'unknown';
+    const ip = keyFn(req);
     const now = Date.now();
     const cutoff = now - options.windowMs;
 
@@ -390,6 +450,10 @@ export function createRateLimiter(options: {
       buckets.set(ip, bucket);
     } else {
       if (buckets.size >= maxBuckets) {
+        // Evict only expired, inactive buckets (audit P1-5). Evicting an
+        // active bucket resets its count, so flooding fake IPs must never
+        // clear a real bucket: if nothing is evictable, reject the new
+        // bucket instead.
         for (const [k, b] of buckets) {
           if (b.active === 0 && b.lastSeen < cutoff) {
             buckets.delete(k);
@@ -397,10 +461,11 @@ export function createRateLimiter(options: {
           if (buckets.size < maxBuckets) break;
         }
         if (buckets.size >= maxBuckets) {
-          const oldestKey = buckets.keys().next().value;
-          if (oldestKey !== undefined) {
-            buckets.delete(oldestKey);
-          }
+          res.setHeader('Retry-After', '5');
+          res.status(429).json({
+            error: 'Rate limit exceeded. Please try again shortly.',
+          });
+          return;
         }
       }
       bucket = { timestamps: [], active: 0, lastSeen: now };
@@ -444,4 +509,18 @@ export function createRateLimiter(options: {
     res.on('close', release);
     next();
   };
+}
+
+/**
+ * Global generation cap (audit P0-1): one shared bucket for every caller,
+ * regardless of IP or origin, so rotating either cannot multiply spend.
+ * Per-instance only — multi-instance deployments multiply the effective
+ * cap by instance count; there is no cross-instance coordination in-repo.
+ */
+export function createGlobalRateLimiter(options: {
+  windowMs: number;
+  maxRequests: number;
+  maxConcurrent: number;
+}) {
+  return createRateLimiter({ ...options, maxBuckets: 1, keyFn: () => 'global' });
 }

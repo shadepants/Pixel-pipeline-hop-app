@@ -1,3 +1,4 @@
+import { inflateSync } from 'node:zlib';
 import type { Request, Response } from 'express';
 import {
   assertValidThinkingLevel,
@@ -72,8 +73,19 @@ const ALLOWED_REQUEST_FIELDS: ReadonlySet<string> = new Set([
 const INTERACTIONS_ENDPOINT =
   'https://generativelanguage.googleapis.com/v1beta/interactions';
 const RETRYABLE_UPSTREAM_STATUSES = new Set([500, 502, 503, 504]);
-const MAX_INTERACTIONS_ATTEMPTS = 3;
+/**
+ * Hard cap on billed upstream generations per logical call (audit P1-2):
+ * at most 2 Interactions attempts + 1 generateContent fallback = 3 total,
+ * under one overall deadline. The attempt count is returned to the client
+ * (`attempts`) so UI labels can state the real cost.
+ */
+export const MAX_UPSTREAM_ATTEMPTS = 3;
+const MAX_INTERACTIONS_ATTEMPTS = 2;
 const UPSTREAM_TIMEOUT_MS = 65_000;
+const UPSTREAM_TOTAL_DEADLINE_MS = 150_000;
+/** Cap on upstream JSON body before parsing (audit P1-6). */
+export const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024;
+const MAX_UPSTREAM_IMAGE_DIMENSION = 4096;
 const DEFAULT_RETRY_AFTER_SECONDS = '15';
 const MIN_RETRY_AFTER_SECONDS = 1;
 const MAX_RETRY_AFTER_SECONDS = 120;
@@ -223,6 +235,173 @@ function extractImageFromGenerateContentPayload(
     }
   }
   return null;
+}
+
+
+export type UpstreamPngValidation =
+  | { ok: true; width: number; height: number }
+  | { ok: false; reason: string };
+
+/**
+ * Validate a generated image before forwarding it (audit P1-6): strict
+ * base64 is checked by the caller; here: size cap, PNG magic, IHDR
+ * dimensions (square, bounded — 1:1 was requested), and actual
+ * transparency (alpha channel / tRNS plus, for 8/16-bit alpha types, a
+ * decoded scan for at least one non-opaque pixel). Transparency was
+ * requested from the model; previously it was never verified.
+ */
+export function validateUpstreamPng(buf: Buffer): UpstreamPngValidation {
+  if (buf.byteLength === 0 || buf.byteLength > MAX_DECODED_IMAGE_BYTES) {
+    return { ok: false, reason: 'size' };
+  }
+  if (!matchesImageMagicBytes(buf, 'image/png') || buf.byteLength < 33) {
+    return { ok: false, reason: 'not-png' };
+  }
+  // IHDR must be the first chunk.
+  if (buf.subarray(12, 16).toString('ascii') !== 'IHDR') {
+    return { ok: false, reason: 'no-ihdr' };
+  }
+  const width = buf.readUInt32BE(16);
+  const height = buf.readUInt32BE(20);
+  const bitDepth = buf[24];
+  const colorType = buf[25];
+  const interlace = buf[28];
+  if (
+    width === 0 ||
+    height === 0 ||
+    width > MAX_UPSTREAM_IMAGE_DIMENSION ||
+    height > MAX_UPSTREAM_IMAGE_DIMENSION
+  ) {
+    return { ok: false, reason: 'dimensions' };
+  }
+  if (width !== height) {
+    return { ok: false, reason: 'non-square' };
+  }
+
+  const idat: Buffer[] = [];
+  let hasTrns = false;
+  let offset = 8;
+  while (offset + 12 <= buf.byteLength) {
+    const length = buf.readUInt32BE(offset);
+    const type = buf.subarray(offset + 4, offset + 8).toString('ascii');
+    const dataStart = offset + 8;
+    if (dataStart + length + 4 > buf.byteLength) {
+      return { ok: false, reason: 'truncated-chunk' };
+    }
+    if (type === 'IDAT') idat.push(buf.subarray(dataStart, dataStart + length));
+    if (type === 'tRNS') hasTrns = true;
+    if (type === 'IEND') break;
+    offset = dataStart + length + 4;
+  }
+  if (idat.length === 0) return { ok: false, reason: 'no-idat' };
+
+  const hasAlphaChannel = colorType === 4 || colorType === 6;
+  if (!hasAlphaChannel && !hasTrns) {
+    return { ok: false, reason: 'opaque-no-alpha' };
+  }
+  if (!hasAlphaChannel) {
+    // tRNS transparency on palette/grey/RGB: presence verified; per-pixel
+    // scan not implemented for these types.
+    return { ok: true, width, height };
+  }
+  if (interlace === 1 || (bitDepth !== 8 && bitDepth !== 16)) {
+    // Alpha channel verified; Adam7 / sub-byte pixel scan not implemented.
+    return { ok: true, width, height };
+  }
+
+  const channels = colorType === 6 ? 4 : 2;
+  const bytesPerChannel = bitDepth / 8;
+  const bpp = channels * bytesPerChannel;
+  const rowBytes = width * bpp;
+  let raw: Buffer;
+  try {
+    raw = inflateSync(Buffer.concat(idat), {
+      maxOutputLength: height * (rowBytes + 1),
+    });
+  } catch {
+    return { ok: false, reason: 'inflate-failed' };
+  }
+  if (raw.byteLength < height * (rowBytes + 1)) {
+    return { ok: false, reason: 'short-image-data' };
+  }
+
+  const alphaOffset = (channels - 1) * bytesPerChannel;
+  let prevRow = Buffer.alloc(rowBytes);
+  for (let y = 0; y < height; y += 1) {
+    const rowStart = y * (rowBytes + 1);
+    const filter = raw[rowStart];
+    const row = Buffer.from(raw.subarray(rowStart + 1, rowStart + 1 + rowBytes));
+    for (let x = 0; x < rowBytes; x += 1) {
+      const left = x >= bpp ? row[x - bpp] : 0;
+      const up = prevRow[x];
+      const upLeft = x >= bpp ? prevRow[x - bpp] : 0;
+      let predictor = 0;
+      if (filter === 1) predictor = left;
+      else if (filter === 2) predictor = up;
+      else if (filter === 3) predictor = Math.floor((left + up) / 2);
+      else if (filter === 4) {
+        const p = left + up - upLeft;
+        const pa = Math.abs(p - left);
+        const pb = Math.abs(p - up);
+        const pc = Math.abs(p - upLeft);
+        predictor = pa <= pb && pa <= pc ? left : pb <= pc ? up : upLeft;
+      } else if (filter !== 0) {
+        return { ok: false, reason: 'bad-filter' };
+      }
+      row[x] = (row[x] + predictor) & 0xff;
+    }
+    for (let x = alphaOffset; x < rowBytes; x += bpp) {
+      if (row[x] < 0xff) return { ok: true, width, height };
+    }
+    prevRow = row;
+  }
+  return { ok: false, reason: 'fully-opaque' };
+}
+
+/** Read an upstream JSON body with a hard byte cap (audit P1-6). */
+export async function readUpstreamJson(
+  response: globalThis.Response,
+  maxBytes: number = MAX_UPSTREAM_RESPONSE_BYTES,
+): Promise<unknown> {
+  const body = response.body;
+  if (!body || typeof body.getReader !== 'function') {
+    const text = await response.text();
+    if (Buffer.byteLength(text) > maxBytes) {
+      throw new Error('Upstream response too large');
+    }
+    return JSON.parse(text) as unknown;
+  }
+  const reader = body.getReader();
+  const chunks: Buffer[] = [];
+  let received = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (value) {
+      received += value.byteLength;
+      if (received > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        throw new Error('Upstream response too large');
+      }
+      chunks.push(Buffer.from(value));
+    }
+  }
+  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
+}
+
+/** Extract + validate; returns null (→422) on any validation failure. */
+function validatedExtractedImage(
+  extracted: ExtractedImage | null,
+): ExtractedImage | null {
+  if (!extracted) return null;
+  const decoded = decodeStrictBase64(extracted.data);
+  if (!decoded) return null;
+  const verdict = validateUpstreamPng(decoded);
+  if (!verdict.ok) {
+    console.warn(`[generate-frame] upstream image rejected: ${verdict.reason}`);
+    return null;
+  }
+  return extracted;
 }
 
 function sleepWithAbort(ms: number, signal: AbortSignal): Promise<void> {
@@ -543,6 +722,11 @@ export async function handleGenerateFrame(
   };
   res.on('close', onClose);
 
+  let attempts = 0;
+  const deadlineAt = Date.now() + UPSTREAM_TOTAL_DEADLINE_MS;
+  const attemptTimeoutMs = () =>
+    Math.max(1, Math.min(UPSTREAM_TIMEOUT_MS, deadlineAt - Date.now()));
+
   try {
     let lastStatus = 500;
     let lastRetryAfter: string | null = null;
@@ -582,7 +766,13 @@ export async function handleGenerateFrame(
       },
     });
 
-    for (let attempt = 0; attempt < MAX_INTERACTIONS_ATTEMPTS; attempt += 1) {
+    for (
+      let attempt = 0;
+      attempt < MAX_INTERACTIONS_ATTEMPTS && attempts < MAX_UPSTREAM_ATTEMPTS;
+      attempt += 1
+    ) {
+      if (Date.now() >= deadlineAt) break;
+      attempts += 1;
       const response = await fetchImpl(INTERACTIONS_ENDPOINT, {
         method: 'POST',
         headers: {
@@ -593,7 +783,7 @@ export async function handleGenerateFrame(
         redirect: 'error',
         signal: AbortSignal.any([
           requestAbort.signal,
-          AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+          AbortSignal.timeout(attemptTimeoutMs()),
         ]),
       });
 
@@ -601,8 +791,10 @@ export async function handleGenerateFrame(
       lastRetryAfter = response.headers.get('retry-after');
 
       if (response.ok) {
-        let payload: unknown = await response.json();
-        const extracted = extractImageFromInteractionsPayload(payload);
+        let payload: unknown = await readUpstreamJson(response);
+        const extracted = validatedExtractedImage(
+          extractImageFromInteractionsPayload(payload),
+        );
         // Drop large upstream signatures/thoughts immediately before responding.
         payload = null;
         if (extracted) {
@@ -610,6 +802,7 @@ export async function handleGenerateFrame(
             mimeType: extracted.mimeType,
             data: extracted.data,
             model,
+            attempts,
           });
           return;
         }
@@ -624,6 +817,7 @@ export async function handleGenerateFrame(
         res.status(429).json({
           error:
             'Rate or quota limit reached. Wait a moment and try again.',
+          attempts,
         });
         return;
       }
@@ -636,11 +830,13 @@ export async function handleGenerateFrame(
       if (attempt < MAX_INTERACTIONS_ATTEMPTS - 1) {
         const baseDelay = 750 * Math.pow(2, attempt);
         const jitter = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
-        await sleepWithAbort(jitter, requestAbort.signal);
+        const remaining = deadlineAt - Date.now();
+        if (remaining <= 0) break;
+        await sleepWithAbort(Math.min(jitter, remaining), requestAbort.signal);
       }
     }
 
-    if (shouldTryFallback) {
+    if (shouldTryFallback && attempts < MAX_UPSTREAM_ATTEMPTS && Date.now() < deadlineAt) {
       const fallbackParts: Array<Record<string, unknown>> = [
         {
           inlineData: {
@@ -681,6 +877,7 @@ export async function handleGenerateFrame(
         },
       });
 
+      attempts += 1;
       const fallbackRes = await fetchImpl(generateContentEndpoint(model), {
         method: 'POST',
         headers: {
@@ -691,7 +888,7 @@ export async function handleGenerateFrame(
         redirect: 'error',
         signal: AbortSignal.any([
           requestAbort.signal,
-          AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+          AbortSignal.timeout(attemptTimeoutMs()),
         ]),
       });
 
@@ -699,8 +896,10 @@ export async function handleGenerateFrame(
       lastRetryAfter = fallbackRes.headers.get('retry-after');
 
       if (fallbackRes.ok) {
-        let payload: unknown = await fallbackRes.json();
-        const extracted = extractImageFromGenerateContentPayload(payload);
+        let payload: unknown = await readUpstreamJson(fallbackRes);
+        const extracted = validatedExtractedImage(
+          extractImageFromGenerateContentPayload(payload),
+        );
         // Drop large upstream thoughtSignature blobs immediately.
         payload = null;
         if (extracted) {
@@ -708,6 +907,7 @@ export async function handleGenerateFrame(
             mimeType: extracted.mimeType,
             data: extracted.data,
             model,
+            attempts,
           });
           return;
         }
@@ -719,6 +919,7 @@ export async function handleGenerateFrame(
           res.status(429).json({
             error:
               'Rate or quota limit reached. Wait a moment and try again.',
+            attempts,
           });
           return;
         }
@@ -737,6 +938,7 @@ export async function handleGenerateFrame(
       error:
         messages[mappedStatus] ||
         'Could not generate sprite frame. Try again in a moment.',
+      attempts,
       ...(retryable ? { retryable: true } : {}),
     });
   } catch (err) {
@@ -751,6 +953,7 @@ export async function handleGenerateFrame(
       error: isTimeout
         ? 'Nano Banana 3 timed out. Try generating again.'
         : 'Could not generate sprite frame. Try again in a moment.',
+      attempts,
       retryable: true,
     });
   } finally {

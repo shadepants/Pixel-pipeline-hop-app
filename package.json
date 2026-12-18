@@ -4,14 +4,14 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
-    "dev": "VITE_DEV=true tsx server.ts",
+    "dev": "NODE_ENV=development VITE_DEV=true tsx server.ts",
     "build": "vite build && esbuild server.ts --bundle --platform=node --format=cjs --packages=external --outfile=build/server.cjs",
     "start": "NODE_ENV=production node build/server.cjs",
     "preview": "vite preview",
     "clean": "rm -rf dist build",
     "typecheck": "tsc --noEmit",
     "lint": "tsc --noEmit",
-    "test": "node --test tests/spriteHop.test.mjs && node --test tests/pixelPipeline.test.mjs && node --test tests/phase2FrameStore.test.mjs && tsx --test tests/phase3SheetAndEditor.test.mjs && tsx --test tests/phase4GridsAndExport.test.mjs && tsx --test tests/phase5ParityAndLibrary.test.mjs && tsx --test tests/serverSecurity.test.mjs"
+    "test": "node --test tests/spriteHop.test.mjs && node --test tests/pixelPipeline.test.mjs && node --test tests/phase2FrameStore.test.mjs && tsx --test tests/phase3SheetAndEditor.test.mjs && tsx --test tests/phase4GridsAndExport.test.mjs && tsx --test tests/phase5ParityAndLibrary.test.mjs && tsx --test tests/serverSecurity.test.mjs && tsx --test tests/fixBatchServer.test.mjs && tsx --test tests/fixBatchQa.test.mjs && tsx --test tests/fixBatchExports.test.mjs && tsx --test tests/fixBatchClient.test.mjs"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^6.1.1",
@@ -30,5 +30,6 @@
     "esbuild": "^0.28.0",
     "tsx": "^4.19.2",
     "typescript": "^7.0.2"
-  }
+  },
+  "license": "MIT"
 }

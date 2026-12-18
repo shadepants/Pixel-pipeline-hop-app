@@ -60,11 +60,46 @@ export async function renderSheetCanvas(
 
   if (Array.isArray(spritesOrFrames)) {
     const enabled = spritesOrFrames.filter((f) => f.enabled);
+    // Pure RGBA buffer routing (audit P1-7): when every enabled frame has a
+    // buffer and scaling is exact or crisp (nearest), pack pixels directly
+    // instead of redrawing decoded images through canvas premultiply.
+    const buffers = enabled.map((frame) =>
+      options.kind === 'normals'
+        ? frame.normal?.imageData
+        : frame.processed?.imageData ??
+          frame.normalized?.imageData ??
+          frame.raw?.imageData,
+    );
+    const exactOrCrisp =
+      options.crispPixels ||
+      buffers.every((b) => !b || (b.width === cellSize && b.height === cellSize));
+    if (enabled.length > 0 && buffers.every(Boolean) && exactOrCrisp) {
+      const packed = packSheetRgbaBuffer(enabled, {
+        baseFrameSize: options.baseFrameSize,
+        scale: options.scale,
+        kind: options.kind,
+      });
+      const sheet = document.createElement('canvas');
+      sheet.width = packed.width;
+      sheet.height = packed.height;
+      const ctx = sheet.getContext('2d', {
+        alpha: true,
+        colorSpace: 'srgb',
+        willReadFrequently: true,
+      });
+      if (!ctx) throw new Error('Canvas 2D context unavailable.');
+      ctx.putImageData(
+        new ImageData(packed.data, packed.width, packed.height),
+        0,
+        0,
+      );
+      return sheet;
+    }
     const count = Math.max(1, enabled.length);
     const sheet = document.createElement('canvas');
     sheet.width = cellSize * count;
     sheet.height = cellSize;
-    const ctx = sheet.getContext('2d', { alpha: true });
+    const ctx = sheet.getContext('2d', { colorSpace: 'srgb', alpha: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
     ctx.clearRect(0, 0, sheet.width, sheet.height);
     ctx.globalCompositeOperation = 'source-over';
@@ -100,7 +135,7 @@ export async function renderSheetCanvas(
   const sheet = document.createElement('canvas');
   sheet.width = cellSize * FRAME_ORDER.length;
   sheet.height = cellSize;
-  const ctx = sheet.getContext('2d', { alpha: true });
+  const ctx = sheet.getContext('2d', { colorSpace: 'srgb', alpha: true });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, sheet.width, sheet.height);
   ctx.globalCompositeOperation = 'source-over';
@@ -111,8 +146,12 @@ export async function renderSheetCanvas(
 
   for (let i = 0; i < FRAME_ORDER.length; i += 1) {
     const key = FRAME_ORDER[i];
-    const asset: SpriteFrameAsset | undefined = sprites[key] ?? sprites.idle;
-    if (!asset) continue;
+    const asset: SpriteFrameAsset | undefined = sprites[key];
+    if (!asset) {
+      // Never silently duplicate idle into a missing slot (audit P1-10).
+      console.warn(`[sprite-hop] export: missing legacy frame "${key}", cell left blank.`);
+      continue;
+    }
 
     let img: HTMLImageElement | null = null;
     if (options.kind === 'normals') {
@@ -141,25 +180,29 @@ export function packSheetRgbaBuffer(
   framesInput:
     | Partial<Record<SpriteFrameKey, ImageData>>
     | readonly SpriteFrameItem[],
-  options: { baseFrameSize: number; scale: ExportScale },
-): { width: number; height: number; data: Uint8ClampedArray } {
+  options: {
+    baseFrameSize: number;
+    scale: ExportScale;
+    kind?: 'albedo' | 'normals';
+  },
+): { width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } {
   const cellSize = options.baseFrameSize * options.scale;
   const orderedBuffers: Array<ImageData | undefined> = Array.isArray(
     framesInput,
   )
     ? framesInput
         .filter((item) => item.enabled)
-        .map(
-          (item) =>
-            item.processed?.imageData ??
-            item.normalized?.imageData ??
-            item.raw?.imageData ??
-            undefined,
+        .map((item) =>
+          options.kind === 'normals'
+            ? item.normal?.imageData ?? undefined
+            : item.processed?.imageData ??
+              item.normalized?.imageData ??
+              item.raw?.imageData ??
+              undefined,
         )
     : FRAME_ORDER.map(
         (key) =>
-          (framesInput as Partial<Record<SpriteFrameKey, ImageData>>)[key] ??
-          (framesInput as Partial<Record<SpriteFrameKey, ImageData>>).idle,
+          (framesInput as Partial<Record<SpriteFrameKey, ImageData>>)[key],
       );
 
   const frameCount = Math.max(1, orderedBuffers.length);
@@ -193,6 +236,30 @@ export function packSheetRgbaBuffer(
   }
 
   return { width, height, data };
+}
+
+/**
+ * Pure nearest-neighbour RGBA rescale (audit P1-7): exact copy when sizes
+ * match, integer/floor sampling otherwise. No canvas, no premultiply.
+ */
+export function scaleRgbaBufferNearest(
+  src: ImageData,
+  cellSize: number,
+): { width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } {
+  const data = new Uint8ClampedArray(cellSize * cellSize * 4);
+  for (let y = 0; y < cellSize; y += 1) {
+    const sy = Math.min(src.height - 1, Math.floor((y / cellSize) * src.height));
+    for (let x = 0; x < cellSize; x += 1) {
+      const sx = Math.min(src.width - 1, Math.floor((x / cellSize) * src.width));
+      const srcOff = (sy * src.width + sx) * 4;
+      const dstOff = (y * cellSize + x) * 4;
+      data[dstOff] = src.data[srcOff];
+      data[dstOff + 1] = src.data[srcOff + 1];
+      data[dstOff + 2] = src.data[srcOff + 2];
+      data[dstOff + 3] = src.data[srcOff + 3];
+    }
+  }
+  return { width: cellSize, height: cellSize, data };
 }
 
 export async function downloadPipelineSheetPng(
@@ -303,10 +370,11 @@ export function downloadGodotTres(options: {
 }
 
 /**
- * Generates an Aseprite / PixiJS / Phaser compatible sprite-sheet JSON manifest.
- * Standardizes strictly on `meta.scale: "1"` with frame rects matching actual exported
- * PNG pixel dimensions, remapped enabled frame indices, clean omission of disabled tags,
- * and per-frame `duration = Math.round(1000 / fps)` ms.
+ * Generates an Aseprite sprite-sheet JSON manifest (array format, so tag
+ * from/to indices never depend on object key order surviving an importer).
+ * This is NOT a PixiJS atlas — it has frameTags, no `animations`; the PixiJS
+ * file is packAtlasMetadata (atlas.ts). `meta.scale: "1"`, frame rects match
+ * exported PNG pixels, per-frame `duration = Math.round(1000 / fps)` ms.
  */
 export function buildAsepriteJson(options: {
   character: string;
@@ -345,7 +413,7 @@ export function buildAsepriteJson(options: {
     duration,
   });
 
-  const frames: Record<string, unknown> = {};
+  const frames: Array<Record<string, unknown>> = [];
   const frameTags: Array<{
     name: string;
     from: number;
@@ -362,7 +430,7 @@ export function buildAsepriteJson(options: {
         anim.frames.length === 1 && anim.name !== 'walk'
           ? `${slug}_${anim.name}.aseprite`
           : `${slug}_${anim.name}_${i}.aseprite`;
-      frames[frameFilename] = makeEntry(desc.exportIndex);
+      frames.push({ filename: frameFilename, ...makeEntry(desc.exportIndex) });
       timelineIndex += 1;
     });
     const to = timelineIndex - 1;

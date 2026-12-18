@@ -2207,6 +2207,11 @@ img {
   color: #196134;
   border: 1px solid rgba(25, 97, 52, 0.25);
 }
+.qa-badge-warn {
+  background: #fef3c7;
+  color: #92400e;
+  border: 1px solid #f59e0b;
+}
 
 .qa-badge-fail,
 .qa-badge-error {

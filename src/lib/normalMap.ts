@@ -188,14 +188,14 @@ export function renderRelitFrameToCanvas(
     targetCanvas.height = h;
   }
 
-  const outCtx = targetCanvas.getContext('2d', { willReadFrequently: true });
+  const outCtx = targetCanvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!outCtx) return;
 
   // Read albedo & normal pixels via temporary canvases
   const tmpA = document.createElement('canvas');
   tmpA.width = w;
   tmpA.height = h;
-  const ctxA = tmpA.getContext('2d', { willReadFrequently: true });
+  const ctxA = tmpA.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!ctxA) return;
   ctxA.imageSmoothingEnabled = false;
   ctxA.drawImage(albedo, 0, 0, w, h);
@@ -204,7 +204,7 @@ export function renderRelitFrameToCanvas(
   const tmpN = document.createElement('canvas');
   tmpN.width = w;
   tmpN.height = h;
-  const ctxN = tmpN.getContext('2d', { willReadFrequently: true });
+  const ctxN = tmpN.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
   if (!ctxN) return;
   ctxN.imageSmoothingEnabled = false;
   ctxN.drawImage(normalMap, 0, 0, w, h);

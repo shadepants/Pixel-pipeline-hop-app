@@ -133,7 +133,7 @@ export function ExportCard({
           type="button"
           className="btn btn-secondary btn-xs"
           disabled={disabled}
-          title="Export Godot 4 SpriteFrames .tres resource"
+          title="Export Godot 4 SpriteFrames .tres (sheet PNG must be placed at res://assets/sprites/ — not engine-validated)"
           onClick={(e: { currentTarget: HTMLButtonElement }) => {
             e.currentTarget.blur();
             onDownloadGodotTres();
@@ -145,7 +145,7 @@ export function ExportCard({
           type="button"
           className="btn btn-secondary btn-xs"
           disabled={disabled}
-          title="Export Sprite Hop Atlas JSON"
+          title="Export PixiJS Atlas JSON (animations + anchors)"
           onClick={(e: { currentTarget: HTMLButtonElement }) => {
             e.currentTarget.blur();
             onDownloadAtlasJson();
@@ -157,7 +157,7 @@ export function ExportCard({
           type="button"
           className="btn btn-secondary btn-xs"
           disabled={disabled}
-          title="Export Aseprite / PixiJS Hash JSON"
+          title="Export Aseprite JSON (array format, frameTags)"
           onClick={(e: { currentTarget: HTMLButtonElement }) => {
             e.currentTarget.blur();
             onDownloadAsepriteJson();

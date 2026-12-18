@@ -60,10 +60,32 @@ export function packAtlasMetadata(options: {
   const frames: Record<string, AtlasFrameEntry> = {};
 
   for (const desc of plan.enabledFrames) {
+    // Measured pivot (audit P1-10): foot line from the actual frame buffer
+    // when available; baseline constant only as a no-buffer fallback.
+    const buf =
+      desc.item.processed?.imageData ??
+      desc.item.normalized?.imageData ??
+      desc.item.raw?.imageData ??
+      null;
+    let measuredPivotY: number | null = null;
+    if (buf && buf.height > 0) {
+      let maxY = -1;
+      for (let y = buf.height - 1; y >= 0 && maxY < 0; y -= 1) {
+        for (let x = 0; x < buf.width; x += 1) {
+          if (buf.data[(y * buf.width + x) * 4 + 3] > 0) {
+            maxY = y;
+            break;
+          }
+        }
+      }
+      if (maxY >= 0) measuredPivotY = Number(((maxY + 1) / buf.height).toFixed(4));
+    }
     const baseline = getFrameBaselineY(desc.item.role, options.actionLabel);
-    const pivotY = pivotNormalize
-      ? Number((baseline / FRAME_SIZE).toFixed(4))
-      : 0.5;
+    // pivotNormalize OFF keeps the explicit centre pivot; ON uses the
+    // measured foot line, baseline constant only as no-buffer fallback.
+    const pivotY = !pivotNormalize
+      ? 0.5
+      : (measuredPivotY ?? Number((baseline / FRAME_SIZE).toFixed(4)));
     frames[desc.exportKey] = {
       frame: {
         x: desc.exportIndex * frameSize,

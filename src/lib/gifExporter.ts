@@ -18,6 +18,7 @@ const nearestColorIndex =
 const quantize = gifencInterop.quantize ?? gifencInterop.default!.quantize!;
 import {
   type ExportScale,
+  scaleRgbaBufferNearest,
   slugifyAssetName,
 } from './engineExporters.ts';
 import {
@@ -25,6 +26,7 @@ import {
   DEFAULT_FPS,
   fpsToDurationMs,
   getActiveFrameLayer,
+  resolveGifFrameOrder,
 } from './frameStore.ts';
 import { applyBinaryAlphaPass, createPixelBuffer } from './pixelPipeline.ts';
 import { loadImageElement } from './spritePacker.ts';
@@ -232,7 +234,8 @@ export async function downloadAnimatedGif(
     crispPixels: boolean;
   },
 ): Promise<GifEncodeResult> {
-  const enabled = frames.filter((f) => f.enabled);
+  // Walk-cycle order with duplicated idle (audit P1-10), not store order.
+  const enabled = resolveGifFrameOrder(frames);
   if (enabled.length === 0) {
     throw new Error('No enabled frames available to export GIF.');
   }
@@ -242,6 +245,18 @@ export async function downloadAnimatedGif(
 
   for (const frame of enabled) {
     const layer = getActiveFrameLayer(frame, true);
+    // Pure buffer path when crisp/exact (audit P1-7).
+    if (
+      layer?.imageData &&
+      (options.crispPixels ||
+        (layer.imageData.width === cellSize && layer.imageData.height === cellSize))
+    ) {
+      const scaled = scaleRgbaBufferNearest(layer.imageData, cellSize);
+      buffers.push(
+        createPixelBuffer(scaled.data, scaled.width, scaled.height),
+      );
+      continue;
+    }
     let img: HTMLImageElement | null = null;
     if (layer?.image) {
       img = layer.image;
@@ -252,7 +267,7 @@ export async function downloadAnimatedGif(
     const canvas = document.createElement('canvas');
     canvas.width = cellSize;
     canvas.height = cellSize;
-    const ctx = canvas.getContext('2d', { willReadFrequently: true, alpha: true });
+    const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true, alpha: true });
     if (!ctx) throw new Error('Canvas 2D context unavailable.');
     ctx.clearRect(0, 0, cellSize, cellSize);
     ctx.globalCompositeOperation = 'source-over';

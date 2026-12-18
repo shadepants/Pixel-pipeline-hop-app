@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { createApiApp, mountStaticDist } from './server/app.ts';
-import { isProductionRuntime } from './server/security.ts';
+import { resolveRuntimeMode } from './server/security.ts';
 
 function resolvePort(): number {
   const raw = process.env.PORT;
@@ -14,9 +14,21 @@ function resolvePort(): number {
 }
 
 async function startServer(): Promise<void> {
+  const mode = resolveRuntimeMode();
+  if (mode === 'unconfigured') {
+    // Fail closed (audit P1-8): missing production env must never silently
+    // ship the Vite dev server + unauthenticated generation API.
+    console.error(
+      'Refusing to start: runtime is neither production (set K_SERVICE, ' +
+        'APP_URL, or NODE_ENV=production) nor explicit dev (VITE_DEV=true ' +
+        'and NODE_ENV=development, as `npm run dev` sets).',
+    );
+    process.exit(1);
+  }
+
   const app = createApiApp();
 
-  if (!isProductionRuntime()) {
+  if (mode === 'development') {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
