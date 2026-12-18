@@ -12,9 +12,12 @@ import {
   injectGstaticIntoHtml,
 } from '../src/lib/gstaticUrl.ts';
 import {
+  createGlobalRateLimiter,
   createPreBufferByteCap,
   createRateLimiter,
   MAX_JSON_BODY_BYTES,
+  parsePositiveIntEnv,
+  parseTrustProxyHops,
   requireAllowedOrigin,
   requireJsonContentType,
   stripBodyMiddleware,
@@ -29,6 +32,14 @@ export interface CreateAppOptions {
     maxConcurrent: number;
     maxBuckets?: number;
   };
+  /** Global generation cap shared by all callers (audit P0-1). */
+  globalLimit?: {
+    windowMs: number;
+    maxRequests: number;
+    maxConcurrent: number;
+  };
+  /** Proxy hops to trust for req.ip; default from TRUST_PROXY_HOPS (1). */
+  trustProxyHops?: number;
   fetchImpl?: typeof fetch;
   gstaticBaseUrl?: string;
 }
@@ -42,7 +53,10 @@ export function createApiApp(options: CreateAppOptions = {}): Express {
   const maxBodyBytes = options.maxBodyBytes ?? MAX_JSON_BODY_BYTES;
   const fetchImpl = options.fetchImpl ?? globalThis.fetch;
 
-  app.set('trust proxy', 2);
+  // See parseTrustProxyHops: assumed topology is one appending Google
+  // front-end hop (AI Studio / Cloud Run). Trusting more hops than append
+  // makes req.ip attacker-controlled (audit P0-2).
+  app.set('trust proxy', options.trustProxyHops ?? parseTrustProxyHops());
   app.disable('x-powered-by');
   if (options.gstaticBaseUrl !== undefined) {
     app.locals.gstaticBaseUrl = options.gstaticBaseUrl;
@@ -68,12 +82,6 @@ export function createApiApp(options: CreateAppOptions = {}): Express {
     res.status(405).json({ error: 'Method not allowed.' });
   });
 
-  app.use('/api', requireAllowedOrigin);
-  app.use('/api', createPreBufferByteCap(maxBodyBytes));
-  app.use('/api', requireJsonContentType);
-  app.use('/api', express.json({ limit: maxBodyBytes }));
-  app.use('/api', stripBodyMiddleware);
-
   const frameRateLimiter = createRateLimiter(
     options.rateLimit ?? {
       windowMs: 60_000,
@@ -81,8 +89,47 @@ export function createApiApp(options: CreateAppOptions = {}): Express {
       maxConcurrent: 4,
     },
   );
+  // Global spend brake (audit P0-1): applies regardless of IP/origin.
+  // Defaults: 120 generations/min and 8 concurrent across ALL callers on
+  // this instance (a 4x4 chaining run is 16 calls; per-IP cap is 40/min).
+  const globalGenerationLimiter = createGlobalRateLimiter(
+    options.globalLimit ?? {
+      windowMs: 60_000,
+      maxRequests: parsePositiveIntEnv(
+        process.env.GLOBAL_GENERATION_MAX_PER_MINUTE,
+        120,
+        10_000,
+      ),
+      maxConcurrent: parsePositiveIntEnv(
+        process.env.GLOBAL_GENERATION_MAX_CONCURRENT,
+        8,
+        1_000,
+      ),
+    },
+  );
 
-  app.post('/api/generate-frame', frameRateLimiter, (req, res, next) => {
+  app.use('/api', requireAllowedOrigin);
+  // Limiters run BEFORE body parsing (audit P1-5): a limited caller gets
+  // 429 without the server parsing/copying an 8 MiB JSON body first.
+  app.use('/api/generate-frame', (req, res, next) => {
+    if (req.method !== 'POST') {
+      next();
+      return;
+    }
+    frameRateLimiter(req, res, (err?: unknown) => {
+      if (err) {
+        next(err);
+        return;
+      }
+      globalGenerationLimiter(req, res, next);
+    });
+  });
+  app.use('/api', createPreBufferByteCap(maxBodyBytes));
+  app.use('/api', requireJsonContentType);
+  app.use('/api', express.json({ limit: maxBodyBytes }));
+  app.use('/api', stripBodyMiddleware);
+
+  app.post('/api/generate-frame', (req, res, next) => {
     handleGenerateFrame(req, res, fetchImpl).catch(next);
   });
 

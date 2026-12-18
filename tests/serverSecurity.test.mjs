@@ -247,7 +247,7 @@ describe('Server security unit checks', () => {
     );
 
     withEnv(
-      { K_SERVICE: undefined, NODE_ENV: 'development', APP_URL: undefined },
+      { K_SERVICE: undefined, NODE_ENV: 'development', VITE_DEV: 'true', APP_URL: undefined },
       () => {
         assert.equal(isAllowedOriginString('http://localhost:3000'), true);
         assert.equal(isAllowedOriginString('http://127.0.0.1:5173'), true);
@@ -835,7 +835,9 @@ describe('Server HTTP security & validation tests', () => {
         });
         assert.equal(res.status, 200);
         const body = await res.json();
-        assert.deepEqual(Object.keys(body).sort(), ['data', 'mimeType', 'model']);
+        // 'attempts' added by fix batch item 5 (real upstream attempt count).
+        assert.deepEqual(Object.keys(body).sort(), ['attempts', 'data', 'mimeType', 'model']);
+        assert.equal(body.attempts, 1);
         assert.equal(body.mimeType, 'image/png');
         assert.equal(body.model, 'gemini-nano-banana-3');
         assert.equal(body.signature, undefined);

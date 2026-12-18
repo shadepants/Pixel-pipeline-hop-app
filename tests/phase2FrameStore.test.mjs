@@ -342,7 +342,7 @@ describe('Phase 2: Dynamic Frame Store, Frame Debugger, FPS & Parity', () => {
     );
   });
 
-  test('FPS: drives Aseprite duration=round(1000/fps) ms, Godot speed=fps, and PixiJS meta.frameRate=fps with Spritesheet.parse() compatibility', () => {
+  test('FPS: drives Aseprite duration=round(1000/fps) ms, Godot speed=fps, and PixiJS meta.frameRate=fps (structure only; no PixiJS parser imported)', () => {
     const { buildAsepriteJson, buildGodotSpriteFramesTres } = exportersMod;
     const { packAtlasMetadata } = atlasMod;
 
