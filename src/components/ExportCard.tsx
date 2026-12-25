@@ -79,6 +79,7 @@ export function ExportCard({
         </div>
       )}
 
+      <h3 className="export-group-title">Image &amp; animation</h3>
       <div className="export-actions">
         <button
           type="button"
@@ -112,7 +113,7 @@ export function ExportCard({
             onDownloadGif();
           }}
         >
-          GIF (.gif)
+          Animated GIF
         </button>
         <button
           type="button"
@@ -128,6 +129,7 @@ export function ExportCard({
         </button>
       </div>
 
+      <h3 className="export-group-title">Game engines</h3>
       <div className="export-engine-grid">
         <button
           type="button"
@@ -151,7 +153,7 @@ export function ExportCard({
             onDownloadAtlasJson();
           }}
         >
-          Atlas JSON
+          PixiJS JSON
         </button>
         <button
           type="button"
@@ -167,6 +169,7 @@ export function ExportCard({
         </button>
       </div>
 
+      <h3 className="export-group-title">Palette &amp; recipe</h3>
       <div className="export-meta-row">
         <button
           type="button"

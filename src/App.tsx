@@ -3,6 +3,7 @@ import { EmptyStateHero } from './components/EmptyStateHero.tsx';
 import { ExamplesDrawer } from './components/ExamplesDrawer.tsx';
 import { ExportCard } from './components/ExportCard.tsx';
 import { FrameDebugger } from './components/FrameDebugger.tsx';
+import { FrameTimeline } from './components/FrameTimeline.tsx';
 import { GenerationControls } from './components/GenerationControls.tsx';
 import { InputEditorModal } from './components/InputEditorModal.tsx';
 import {
@@ -16,13 +17,11 @@ import { PipelineGuideDrawer } from './components/PipelineGuideDrawer.tsx';
 import { PipelinePanel } from './components/PipelinePanel.tsx';
 import { PipelineQaBar } from './components/PipelineQaBar.tsx';
 import {
-  PixelEditorModal,
   PixelStudioWorkspace,
   type PixelStudioHandle,
-} from './components/PixelEditorModal.tsx';
+} from './components/PixelStudio.tsx';
 import { RunStatusBar } from './components/RunStatusBar.tsx';
 import { SketchModal } from './components/SketchModal.tsx';
-import { SpriteStrip } from './components/SpriteStrip.tsx';
 import { TestStage, type TestStageHandle } from './components/TestStage.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { UploadCard } from './components/UploadCard.tsx';
@@ -99,9 +98,6 @@ export function App() {
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [sketchOpen, setSketchOpen] = useState(false);
   const [inputEditorOpen, setInputEditorOpen] = useState(false);
-  const [pixelEditorFrameId, setPixelEditorFrameId] = useState<string | null>(
-    null,
-  );
   const [pixelStudioFocusId, setPixelStudioFocusId] = useState<string | null>(
     null,
   );
@@ -589,7 +585,6 @@ export function App() {
     if (
       !hasAnySprite ||
       stageTab === 'pixel-studio' ||
-      pixelEditorFrameId !== null ||
       sketchOpen ||
       inputEditorOpen ||
       examplesOpen ||
@@ -634,13 +629,12 @@ export function App() {
     hasAnySprite,
     inputEditorOpen,
     libraryOpen,
-    pixelEditorFrameId,
     sketchOpen,
     stageTab,
   ]);
 
-  const handleOpenPixelStudioForFrame = useCallback((frameId: string) => {
-    setPixelStudioFocusId(frameId);
+  const handleOpenPixelStudioForFrame = useCallback((frameId?: string) => {
+    setPixelStudioFocusId(frameId ?? null);
     setStageTab('pixel-studio');
   }, []);
 
@@ -704,8 +698,7 @@ export function App() {
     guideOpen ||
     libraryOpen ||
     sketchOpen ||
-    inputEditorOpen ||
-    pixelEditorFrameId !== null;
+    inputEditorOpen;
 
   const handleCloseSheet = useCallback(() => setSheetOpen(false), []);
 
@@ -766,7 +759,7 @@ export function App() {
           onSelectFile={(file: File) => void handleSelectFile(file)}
           onOpenSketch={() => setSketchOpen(true)}
           onOpenInputEditor={() => setInputEditorOpen(true)}
-          onOpenExamples={() => setExamplesOpen(true)}
+          onSelectExample={(ex: ExamplePack) => void loadExamplePack(ex)}
           errorMessage={notice?.kind === 'error' ? notice.message : null}
         />
       ) : (
@@ -997,7 +990,7 @@ export function App() {
                 actionLabel={displayActionLabel}
                 paletteHex={qaReport.activePalette}
                 pipelineEnabled={pipelineConfig.enabled}
-                embedded
+                onBackToStage={() => handleChangeStageTab('stage')}
                 onEnablePipeline={handleEnablePipeline}
                 onSaveFrame={handleSavePixelEdit}
                 onResetFrame={handleResetPixelEdit}
@@ -1015,10 +1008,12 @@ export function App() {
                 hasManualEdits={hasManualEdits}
                 isBusy={isBusy}
                 retryCountdownSec={retryCountdownSec}
-                onOpenPixelEditor={() => {
-                  commitPendingPixelEdits();
-                  setPixelEditorFrameId(displayFrames[0]?.id ?? null);
-                }}
+                defaultExpanded={!isNarrow}
+                onOpenPixelEditor={
+                  stageTab === 'pixel-studio'
+                    ? undefined
+                    : () => handleOpenPixelStudioForFrame(displayFrames[0]?.id)
+                }
                 onResetManualEdits={handleClearAllManualEdits}
                 onEnableBinaryAlpha={() => {
                   commitPendingPixelEdits();
@@ -1035,7 +1030,7 @@ export function App() {
             )}
 
             {stageTab === 'stage' && (
-              <SpriteStrip
+              <FrameTimeline
                 frames={displayFrames}
                 backdrop={backdrop}
                 renderMode={renderMode}
@@ -1045,9 +1040,11 @@ export function App() {
                 isBusy={isBusy}
                 onPreviewFrame={handlePreviewFrame}
                 onRegenerateFrame={handleStripRegenerateFrame}
-                onEditFrame={(frameId: string) =>
-                  setPixelEditorFrameId(frameId)
-                }
+                fps={fps}
+                onChangeFps={handleChangeFps}
+                onOpenDebugger={() => handleChangeStageTab('debugger')}
+                onToggleFrameEnabled={handleToggleFrameEnabled}
+                onEditFrame={handleOpenPixelStudioForFrame}
                 stripContainerRef={stripContainerRef}
               />
             )}
@@ -1107,19 +1104,6 @@ export function App() {
         initialName={source?.name}
         onClose={() => setInputEditorOpen(false)}
         onApply={handleApplyInputEditor}
-      />
-
-      <PixelEditorModal
-        open={pixelEditorFrameId !== null}
-        initialFrameId={pixelEditorFrameId}
-        frames={displayFrames}
-        actionLabel={displayActionLabel}
-        paletteHex={qaReport.activePalette}
-        pipelineEnabled={pipelineConfig.enabled}
-        onEnablePipeline={handleEnablePipeline}
-        onClose={() => setPixelEditorFrameId(null)}
-        onSaveFrame={handleSavePixelEdit}
-        onResetFrame={handleResetPixelEdit}
       />
     </div>
   );

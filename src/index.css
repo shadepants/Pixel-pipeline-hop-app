@@ -185,12 +185,10 @@ img {
 .btn:focus-visible,
 .brand-button:focus-visible,
 .quiet-action-link:focus-visible,
-.text-link-btn:focus-visible,
 .seg-btn:focus-visible,
 .icon-btn:focus-visible,
 .stage-ctrl-btn:focus-visible,
 .frame-cell:focus-visible,
-.frame-reroll-btn:focus-visible,
 .example-card:focus-visible,
 .character-preview-box:focus-visible,
 .empty-dropzone-inner:focus-visible {
@@ -552,26 +550,6 @@ img {
   flex-direction: column;
   align-items: center;
   gap: 10px;
-}
-
-.text-link-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
-  border: none;
-  border-radius: var(--radius-sm);
-  background: transparent;
-  font-size: 13.5px;
-  font-weight: 500;
-  color: var(--ink);
-  cursor: pointer;
-  transition: color 120ms ease, background-color 120ms ease;
-}
-
-.text-link-btn:hover {
-  color: var(--accent);
-  background: rgba(31, 32, 36, 0.04);
 }
 
 .upload-disclaimer {
@@ -1237,35 +1215,6 @@ img {
   100% {
     background-position: -200% 0;
   }
-}
-
-.frame-reroll-btn {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
-  border: 1px solid var(--border-strong);
-  background: rgba(255, 253, 249, 0.94);
-  color: var(--ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 110ms ease, background-color 110ms ease;
-}
-
-.frame-well:hover .frame-reroll-btn,
-.frame-well:focus-within .frame-reroll-btn {
-  opacity: 1;
-}
-
-.frame-reroll-btn:hover:not(:disabled) {
-  background: #fffdf9;
-  border-color: var(--accent);
-  color: var(--accent);
 }
 
 .frame-meta {
@@ -2276,53 +2225,10 @@ img {
   image-rendering: crisp-edges;
 }
 
-.frame-overlay-actions {
-  position: absolute;
-  top: 6px;
-  right: 6px;
-  display: inline-flex;
-  gap: 4px;
-}
-
-.frame-action-btn {
-  width: 26px;
-  height: 26px;
-  border-radius: 5px;
-  border: 1px solid var(--border-strong);
-  background: rgba(255, 253, 249, 0.94);
-  color: var(--ink);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  cursor: pointer;
-  opacity: 0;
-  transition: opacity 110ms ease, background-color 110ms ease, border-color 110ms ease;
-}
-
-.frame-overlay-actions .frame-reroll-btn {
-  position: static;
-}
-
-.frame-well:hover .frame-action-btn,
-.frame-well:focus-within .frame-action-btn {
-  opacity: 1;
-}
-
-.frame-action-btn:hover:not(:disabled) {
-  background: #fffdf9;
-  border-color: var(--accent);
-  color: var(--accent);
-}
-
 .frame-res {
   font-family: var(--font-mono);
   font-size: 10.5px;
   color: var(--ink-subtle);
-}
-
-/* 1x Pixel Canvas Editor Modal */
-.pixel-editor-modal {
-  max-width: 720px;
 }
 
 .pixel-editor-toolbar {
@@ -3818,14 +3724,6 @@ body,
   line-height: 1;
 }
 
-/* Left Rail Dedicated Pipeline / Export Tabs */
-.rail-tabs-wrap {
-  display: flex;
-  flex-direction: column;
-  gap: 10px;
-  min-width: 0;
-}
-
 .rail-tabs {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   width: 100%;
@@ -3855,13 +3753,6 @@ body,
   display: inline-flex;
   align-items: center;
   gap: 4px;
-}
-
-/* Test Stage Extended 3x3 / 4x4 Controls */
-.stage-btn-active {
-  background: var(--ink) !important;
-  color: #fffdf9 !important;
-  border-color: var(--ink) !important;
 }
 
 /* Frame Debugger: Tag Filter Bar, History, Nudge Row & Quick Actions */
@@ -3967,17 +3858,6 @@ body,
   padding: 0;
   overflow: hidden;
   min-width: 0;
-}
-
-.pixel-studio-shell.is-modal-inner {
-  border: none;
-  box-shadow: none;
-  border-radius: 0;
-}
-
-.pixel-editor-modal-inner {
-  padding: 0;
-  overflow: hidden;
 }
 
 .pixel-studio-empty {

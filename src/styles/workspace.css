@@ -1,0 +1,347 @@
+/* Frame timeline, QA chip, starter packs and export groups */
+.timeline-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.timeline-head .panel-title {
+  margin-right: auto;
+}
+
+.timeline-fps {
+  display: inline-flex;
+  align-items: center;
+}
+
+.timeline-fps .btn {
+  min-width: 36px;
+  font-size: 16px;
+}
+
+.timeline-fps-value {
+  min-width: 52px;
+  text-align: center;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* One scrolling row at every size and frame count (4, 9 or 16) */
+.strip-grid,
+.strip-grid[data-grid-count='9'],
+.strip-grid[data-grid-count='16'] {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  padding-bottom: 4px;
+}
+
+.frame-cell {
+  flex: 1 0 140px;
+  min-width: 0;
+}
+
+.frame-cell:focus-visible {
+  outline-offset: -2px;
+}
+
+.frame-cell[data-active='true'] {
+  box-shadow: inset 0 2px 0 var(--accent);
+}
+
+.frame-well {
+  max-height: 132px;
+}
+
+.cel-actions {
+  display: flex;
+  border-top: 1px solid var(--border);
+}
+
+.cel-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 34px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.cel-btn + .cel-btn {
+  border-left: 1px solid var(--border);
+}
+
+.cel-btn:hover:not(:disabled) {
+  background: var(--surface-hover);
+  color: var(--ink);
+}
+
+.cel-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.cel-btn:focus-visible,
+.qa-toggle:focus-visible,
+.starter-card:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+/* Dim only the picture, so the On button stays readable */
+.frame-cell.is-disabled-frame {
+  opacity: 1;
+  filter: none;
+}
+
+.frame-cell.is-disabled-frame .frame-well {
+  opacity: 0.45;
+}
+
+.qa-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  padding: 0;
+  border: none;
+  background: transparent;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  cursor: pointer;
+}
+
+.export-group-title {
+  margin: 14px 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink-muted);
+}
+
+.export-engine-grid {
+  margin-top: 0;
+}
+
+.export-meta-row {
+  margin-top: 0;
+  padding-top: 0;
+  border-top: none;
+}
+
+.starter-packs {
+  width: 100%;
+}
+
+.starter-title {
+  margin: 0 0 10px;
+  font-size: 13.5px;
+  font-weight: 500;
+  color: var(--ink-muted);
+}
+
+.starter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.starter-card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 10px 6px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color 120ms ease;
+}
+
+.starter-card:hover {
+  border-color: var(--accent);
+}
+
+.starter-thumb {
+  width: 72px;
+  height: 72px;
+  object-fit: contain;
+}
+
+.starter-name {
+  margin-top: 6px;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--ink);
+}
+
+.starter-view {
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+/* Pixel Studio */
+.pixel-studio-shell .modal-head {
+  gap: 12px;
+}
+
+.modal-subtitle {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.pixel-editor-head-actions,
+.pixel-step-group,
+.modal-foot-actions,
+.pixel-helpers-row,
+.pixel-history-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.pixel-editor-head-actions,
+.pixel-step-group {
+  flex-wrap: nowrap;
+  flex-shrink: 0;
+}
+
+.pixel-frame-tabs {
+  padding: 10px 16px 0;
+}
+
+.pixel-editor-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  gap: 20px;
+  padding: 14px 16px;
+}
+
+.pixel-canvas-wrap {
+  min-width: 0;
+}
+
+.pixel-editor-canvas {
+  width: 100%;
+  max-width: 560px;
+  margin: 0 auto;
+}
+
+.pixel-editor-sidebar {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  min-width: 0;
+}
+
+.pixel-tools-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface-well);
+}
+
+.pixel-editor-sidebar .segmented-mini {
+  align-self: flex-start;
+}
+
+.is-selected-chip {
+  border-color: var(--accent);
+  box-shadow: inset 0 0 0 1px var(--accent);
+}
+
+.pixel-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(28px, 1fr));
+  gap: 6px;
+}
+
+.pixel-swatch {
+  aspect-ratio: 1;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 4px;
+  cursor: pointer;
+}
+
+.pixel-swatch.is-active,
+.pixel-swatch:focus-visible {
+  outline: 2px solid var(--ink);
+  outline-offset: 1px;
+}
+
+.pixel-studio-shell .modal-foot {
+  flex-wrap: wrap;
+}
+
+.pixel-editor-note {
+  font-size: 12px;
+  color: var(--ink-muted);
+}
+
+.pixel-studio-empty-copy h3 {
+  margin: 0 0 6px;
+}
+
+.pixel-studio-empty-copy .btn {
+  margin-top: 12px;
+}
+
+@media (max-width: 760px) {
+  .pixel-editor-body {
+    grid-template-columns: minmax(0, 1fr);
+    padding: 10px;
+  }
+
+  .pixel-frame-tabs {
+    padding: 10px 10px 0;
+  }
+
+  .modal-subtitle {
+    display: none;
+  }
+}
+
+@media (max-width: 1023px) {
+  .frame-cell {
+    flex-basis: 132px;
+  }
+
+  .cel-btn,
+  .qa-toggle {
+    min-height: 44px;
+  }
+
+  .timeline-fps .btn {
+    min-width: 44px;
+  }
+
+  .qa-bar {
+    padding: 4px 12px;
+  }
+
+  .qa-actions {
+    width: auto;
+  }
+
+  .qa-actions .btn {
+    width: auto;
+  }
+
+  .pixel-swatch-grid {
+    grid-template-columns: repeat(auto-fill, minmax(44px, 1fr));
+  }
+}
