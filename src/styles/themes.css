@@ -1,0 +1,139 @@
+/* Colour and shape tokens. Components use these, never raw colours.
+   Contrast: text tokens stay at 4.5:1 or better on every surface token. */
+:root {
+  color-scheme: dark;
+  --bg-paper: #0e1014;
+  --surface: #161920;
+  --surface-elevated: #232833;
+  --surface-studio: #12151b;
+  --surface-well: #101217;
+  --surface-hover: #2a303c;
+  --ink: #f3f4f8;
+  --ink-muted: #9ba3b4;
+  --ink-subtle: #8f97a8;
+  --border: rgba(255, 255, 255, 0.09);
+  --border-strong: rgba(255, 255, 255, 0.2);
+  --accent: #ff5a36;
+  --accent-hover: #ff7557;
+  --accent-press: #c93f20;
+  --accent-soft: rgba(255, 90, 54, 0.14);
+  /* Dark, because white on the accent is only 3.1:1 */
+  --on-accent: #0e1014;
+  --accent-ink: #ff8468;
+  --ok-bg: #10312a;
+  --ok-ink: #5be3bb;
+  --ok-line: rgba(56, 217, 169, 0.4);
+  --warn-bg: #35280c;
+  --warn-ink: #ffc65c;
+  --warn-line: rgba(245, 159, 0, 0.45);
+  --danger-bg: #381b1c;
+  --danger-ink: #ff9a9a;
+  --info-bg: #17294a;
+  --info-ink: #9cc0ff;
+  --scrim: rgba(0, 0, 0, 0.55);
+  --check-a: #1b1f27;
+  --check-b: #262b36;
+  --radius-sm: 6px;
+  --radius-md: 10px;
+  --radius-lg: 12px;
+  --shadow-card: none;
+  --shadow-float: 0 12px 32px rgba(0, 0, 0, 0.5);
+}
+
+:root[data-theme='retro'] {
+  --bg-paper: #121321;
+  --surface: #1b1d30;
+  --surface-elevated: #262944;
+  --surface-studio: #161828;
+  --surface-well: #0f1020;
+  --surface-hover: #31355a;
+  --ink: #f4f7ff;
+  --ink-muted: #a6afdb;
+  --ink-subtle: #9aa4d4;
+  --border: #3f4673;
+  --border-strong: #6b76b8;
+  --accent: #38f29c;
+  --accent-hover: #7af7bd;
+  --accent-press: #1c9c62;
+  --accent-soft: rgba(56, 242, 156, 0.13);
+  --on-accent: #0c1410;
+  --accent-ink: #38f29c;
+  --warn-ink: #ffcf52;
+  --warn-line: #ffb703;
+  --check-a: #1d2036;
+  --check-b: #2a2e4d;
+  --font-display: 'JetBrains Mono', ui-monospace, Menlo, monospace;
+  --radius-sm: 2px;
+  --radius-md: 3px;
+  --radius-lg: 3px;
+  --shadow-float: 6px 6px 0 rgba(0, 0, 0, 0.55);
+}
+
+/* The light and checker backdrops stay light in every theme, so anything
+   drawn on top of them needs the light-surface tokens. */
+.stage-shell:not(.is-dark-stage),
+.debugger-viewport:not(.is-dark-stage) {
+  --surface: #fffdf9;
+  --surface-elevated: #fffdf9;
+  --surface-studio: #faf8f4;
+  --surface-well: #efeae0;
+  --surface-hover: #f3eee4;
+  --ink: #1f2024;
+  --ink-muted: #5c5a54;
+  --ink-subtle: #66635b;
+  --border: rgba(31, 32, 36, 0.12);
+  --border-strong: rgba(31, 32, 36, 0.24);
+  --accent-ink: #962710;
+  color: var(--ink);
+}
+
+.btn-secondary,
+.seg-btn.is-active,
+.pipeline-tab-btn.is-active {
+  background: var(--surface-elevated);
+}
+
+.brand-mark {
+  color: var(--ink);
+}
+
+/* Retro: hard edges and bevels instead of soft shadows */
+[data-theme='retro'] .panel,
+[data-theme='retro'] .qa-bar,
+[data-theme='retro'] .empty-dropcard,
+[data-theme='retro'] .starter-card {
+  border-width: 2px;
+  box-shadow: 3px 3px 0 rgba(0, 0, 0, 0.45);
+}
+
+[data-theme='retro'] .btn-primary,
+[data-theme='retro'] .btn-secondary {
+  border-width: 2px;
+  box-shadow:
+    inset 1px 1px 0 rgba(255, 255, 255, 0.22),
+    2px 2px 0 rgba(0, 0, 0, 0.55);
+}
+
+[data-theme='retro'] .btn-primary:active:not(:disabled),
+[data-theme='retro'] .btn-secondary:active:not(:disabled) {
+  transform: translate(2px, 2px);
+  box-shadow: none;
+}
+
+[data-theme='retro'] .frame-cell[data-active='true'] {
+  border-color: var(--warn-line);
+  box-shadow: inset 0 2px 0 var(--warn-line);
+}
+
+[data-theme='retro'] .stage-shell::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  z-index: 2;
+  pointer-events: none;
+  background: repeating-linear-gradient(
+    to bottom,
+    rgba(0, 0, 0, 0.09) 0 1px,
+    transparent 1px 3px
+  );
+}

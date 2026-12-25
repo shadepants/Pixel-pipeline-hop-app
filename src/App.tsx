@@ -30,6 +30,7 @@ import { usePixelPipeline } from './hooks/usePixelPipeline.ts';
 import { useProjectLibrary } from './hooks/useProjectLibrary.ts';
 import { useSpriteExports } from './hooks/useSpriteExports.ts';
 import { useSpriteGeneration } from './hooks/useSpriteGeneration.ts';
+import { useTheme } from './hooks/useTheme.ts';
 import type { ExportScale } from './lib/engineExporters.ts';
 import {
   captureFrameEditSnapshot,
@@ -88,7 +89,7 @@ export function App() {
   const [stageTab, setStageTab] = useState<StageWorkspaceTab>('stage');
   const [fps, setFps] = useState<number>(DEFAULT_FPS);
   const [onionSkinMode, setOnionSkinMode] = useState<OnionSkinMode>('off');
-  const [backdrop, setBackdrop] = useState<StageBackdrop>('studio');
+  const [backdrop, setBackdrop] = useState<StageBackdrop>('dark');
   const [renderMode, setRenderMode] = useState<StageRenderMode>('sprite');
   const [exportScale, setExportScale] = useState<ExportScale>(4);
   const [notice, setNotice] = useState<InlineNotice>(null);
@@ -104,6 +105,7 @@ export function App() {
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>('create');
   const [sheetOpen, setSheetOpen] = useState(false);
   const isNarrow = useMediaQuery(NARROW_QUERY);
+  const { theme, toggleTheme } = useTheme();
 
   // Frame-level Undo/Redo history & grid/generation mode selection
   const [frameHistory, setFrameHistory] =
@@ -740,6 +742,8 @@ export function App() {
   return (
     <div className="app-shell">
       <TopBar
+        theme={theme}
+        onToggleTheme={toggleTheme}
         hasCharacter={Boolean(source)}
         hasAnySprite={hasAnySprite}
         savedCount={savedProjects.length}

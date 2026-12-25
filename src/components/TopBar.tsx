@@ -1,4 +1,8 @@
+import type { StudioTheme } from '../hooks/useTheme.ts';
+
 interface TopBarProps {
+  theme: StudioTheme;
+  onToggleTheme: () => void;
   hasCharacter: boolean;
   hasAnySprite: boolean;
   savedCount: number;
@@ -12,6 +16,8 @@ interface TopBarProps {
 }
 
 export function TopBar({
+  theme,
+  onToggleTheme,
   hasCharacter,
   hasAnySprite,
   savedCount,
@@ -39,23 +45,23 @@ export function TopBar({
           width="23"
           height="23"
           rx="5"
-          fill="#FFFDF9"
-          stroke="#1F2024"
+          fill="none"
+          stroke="currentColor"
           strokeWidth="1.65"
         />
         <path
           d="M6.5 18.5C8.5 11.5 12.2 8.5 15.8 8.5C18.2 8.5 19.6 10.1 20.2 12.6"
-          stroke="#C93B1E"
+          stroke="var(--accent)"
           strokeWidth="2.3"
           strokeLinecap="round"
         />
-        <circle cx="19.6" cy="15.8" r="2.5" fill="#C93B1E" />
+        <circle cx="19.6" cy="15.8" r="2.5" fill="var(--accent)" />
         <line
           x1="5.5"
           y1="20.2"
           x2="13.5"
           y2="20.2"
-          stroke="#1F2024"
+          stroke="currentColor"
           strokeWidth="1.5"
           strokeLinecap="round"
         />
@@ -135,6 +141,28 @@ export function TopBar({
               </span>
             </button>
           )}
+
+          <button
+            type="button"
+            className="btn btn-ghost"
+            title={`Switch to the ${theme === 'studio' ? 'Retro' : 'Studio'} theme`}
+            onClick={onToggleTheme}
+          >
+            <svg
+              className="topbar-btn-icon"
+              width="15"
+              height="15"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <circle cx="8" cy="8" r="5.5" stroke="currentColor" strokeWidth="1.35" />
+              <path d="M8 2.5A5.5 5.5 0 0 1 8 13.5Z" fill="currentColor" />
+            </svg>
+            <span className="topbar-label">
+              {theme === 'studio' ? 'Retro theme' : 'Studio theme'}
+            </span>
+          </button>
 
           <button
             type="button"

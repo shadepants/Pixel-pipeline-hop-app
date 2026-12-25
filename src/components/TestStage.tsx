@@ -45,7 +45,7 @@ interface TestStageProps {
 }
 
 const BACKDROP_OPTIONS: readonly { id: StageBackdrop; label: string }[] = [
-  { id: 'studio', label: 'Studio' },
+  { id: 'studio', label: 'Light' },
   { id: 'checker', label: 'Checker' },
   { id: 'dark', label: 'Dark' },
 ];
