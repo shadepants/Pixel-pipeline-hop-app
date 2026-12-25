@@ -12,6 +12,7 @@ import {
   getFrameBaselineY,
   packAtlasMetadata,
 } from './atlas.ts';
+import { slugifyAssetName, triggerBlobDownload } from './browserExport.ts';
 
 const ALPHA_THRESHOLD = 12;
 const MAX_UPLOAD_EDGE = 1024;
@@ -164,30 +165,30 @@ export function measureAlphaBounds(canvas: HTMLCanvasElement): AlphaBounds {
   };
 }
 
-interface DecodedRawFrame {
-  key: SpriteFrameKey;
+interface DecodedCanvasPayload {
   canvas: HTMLCanvasElement;
   bounds: AlphaBounds;
   rawBase64: string;
   rawMimeType: string;
 }
 
-async function decodeRawBase64Frame(
-  key: SpriteFrameKey,
+async function decodeRawBase64Canvas(
   base64: string,
   mimeType: string,
-): Promise<DecodedRawFrame> {
+): Promise<DecodedCanvasPayload> {
   const img = await loadImageElement(dataUrlFromBase64(base64, mimeType));
   const canvas = document.createElement('canvas');
   canvas.width = img.naturalWidth || 1024;
   canvas.height = img.naturalHeight || 1024;
-  const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+  const ctx = canvas.getContext('2d', {
+    colorSpace: 'srgb',
+    willReadFrequently: true,
+  });
   if (!ctx) throw new Error('Canvas 2D context unavailable.');
   ctx.clearRect(0, 0, canvas.width, canvas.height);
   ctx.drawImage(img, 0, 0);
   const bounds = measureAlphaBounds(canvas);
   return {
-    key,
     canvas,
     bounds,
     rawBase64: base64,
@@ -195,11 +196,31 @@ async function decodeRawBase64Frame(
   };
 }
 
-function renderNormalizedFrame(
-  decoded: DecodedRawFrame,
+function computeSharedAnchorScale(
+  entries: ReadonlyArray<{ bounds: AlphaBounds }>,
+  anchorEntry: { bounds: AlphaBounds },
+): number {
+  let sharedScale = Math.min(
+    TARGET_ANCHOR_WIDTH / Math.max(1, anchorEntry.bounds.width),
+    TARGET_ANCHOR_HEIGHT / Math.max(1, anchorEntry.bounds.height),
+  );
+  for (const entry of entries) {
+    const cap = Math.min(
+      SAFE_MAX_WIDTH / Math.max(1, entry.bounds.width),
+      SAFE_MAX_HEIGHT / Math.max(1, entry.bounds.height),
+    );
+    if (cap < sharedScale) {
+      sharedScale = cap;
+    }
+  }
+  return sharedScale;
+}
+
+function renderNormalizedCanvas(
+  decoded: DecodedCanvasPayload,
   sharedScale: number,
-  actionLabel?: string,
-  pivotNormalize = true,
+  baselineY: number,
+  pivotNormalize: boolean,
 ): { url: string; bounds: AlphaBounds } {
   const out = document.createElement('canvas');
   out.width = FRAME_SIZE;
@@ -237,7 +258,6 @@ function renderNormalizedFrame(
 
   const drawW = bounds.width * safeScale;
   const drawH = bounds.height * safeScale;
-  const baselineY = getFrameBaselineY(decoded.key, actionLabel);
   const drawX = Math.round((FRAME_SIZE - drawW) * 0.5);
   const drawY = Math.round(Math.max(10, baselineY - drawH));
 
@@ -272,38 +292,25 @@ export async function normalizeSpriteFrames(
       FRAME_ORDER.map(async (key) => {
         const raw = rawFrames[key];
         if (!raw) return null;
-        return decodeRawBase64Frame(key, raw.base64, raw.mimeType);
+        const decoded = await decodeRawBase64Canvas(raw.base64, raw.mimeType);
+        return { key, ...decoded };
       }),
     )
-  ).filter((item): item is DecodedRawFrame => item !== null);
+  ).filter((item): item is NonNullable<typeof item> => item !== null);
 
   if (entries.length === 0) return {};
 
   // Anchor scale to idle so character height stays rock-steady across every frame.
   const idleDecoded = entries.find((e) => e.key === 'idle') ?? entries[0];
-  let sharedScale = Math.min(
-    TARGET_ANCHOR_WIDTH / Math.max(1, idleDecoded.bounds.width),
-    TARGET_ANCHOR_HEIGHT / Math.max(1, idleDecoded.bounds.height),
-  );
-
-  // Clamp shared scale gently if a walk/action limb extends wider than the safe box.
-  for (const entry of entries) {
-    const cap = Math.min(
-      SAFE_MAX_WIDTH / Math.max(1, entry.bounds.width),
-      SAFE_MAX_HEIGHT / Math.max(1, entry.bounds.height),
-    );
-    if (cap < sharedScale) {
-      sharedScale = cap;
-    }
-  }
+  const sharedScale = computeSharedAnchorScale(entries, idleDecoded);
 
   const normalized: SpriteSet = {};
   await Promise.all(
     entries.map(async (entry) => {
-      const rendered = renderNormalizedFrame(
+      const rendered = renderNormalizedCanvas(
         entry,
         sharedScale,
-        actionLabel,
+        getFrameBaselineY(entry.key, actionLabel),
         pivotNormalize,
       );
       const image = await loadImageElement(rendered.url);
@@ -359,24 +366,8 @@ export async function normalizeManifestFrames(
       manifest.map(async (cell) => {
         const raw = rawFrames[cell.key];
         if (!raw) return null;
-        const img = await loadImageElement(
-          dataUrlFromBase64(raw.base64, raw.mimeType),
-        );
-        const canvas = document.createElement('canvas');
-        canvas.width = img.naturalWidth || 1024;
-        canvas.height = img.naturalHeight || 1024;
-        const ctx = canvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
-        if (!ctx) throw new Error('Canvas 2D context unavailable.');
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
-        ctx.drawImage(img, 0, 0);
-        const bounds = measureAlphaBounds(canvas);
-        return {
-          cell,
-          canvas,
-          bounds,
-          rawBase64: raw.base64,
-          rawMimeType: raw.mimeType,
-        };
+        const decoded = await decodeRawBase64Canvas(raw.base64, raw.mimeType);
+        return { cell, ...decoded };
       }),
     )
   ).filter((item): item is NonNullable<typeof item> => item !== null);
@@ -385,95 +376,33 @@ export async function normalizeManifestFrames(
 
   const idleDecoded =
     decodedEntries.find((e) => e.cell.role === 'idle') ?? decodedEntries[0];
-  let sharedScale = Math.min(
-    TARGET_ANCHOR_WIDTH / Math.max(1, idleDecoded.bounds.width),
-    TARGET_ANCHOR_HEIGHT / Math.max(1, idleDecoded.bounds.height),
-  );
-
-  for (const entry of decodedEntries) {
-    const cap = Math.min(
-      SAFE_MAX_WIDTH / Math.max(1, entry.bounds.width),
-      SAFE_MAX_HEIGHT / Math.max(1, entry.bounds.height),
-    );
-    if (cap < sharedScale) {
-      sharedScale = cap;
-    }
-  }
+  const sharedScale = computeSharedAnchorScale(decodedEntries, idleDecoded);
 
   const normalized: Record<string, NormalizedManifestAsset> = {};
   await Promise.all(
     decodedEntries.map(async (entry) => {
-      const out = document.createElement('canvas');
-      out.width = FRAME_SIZE;
-      out.height = FRAME_SIZE;
-      const ctx = out.getContext('2d', { colorSpace: 'srgb', alpha: true });
-      if (!ctx) throw new Error('Canvas 2D context unavailable.');
-      ctx.clearRect(0, 0, FRAME_SIZE, FRAME_SIZE);
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.imageSmoothingEnabled = true;
-      ctx.imageSmoothingQuality = 'high';
-
-      if (!pivotNormalize) {
-        const srcW = Math.max(1, entry.canvas.width);
-        const srcH = Math.max(1, entry.canvas.height);
-        const rawScale = Math.min(FRAME_SIZE / srcW, FRAME_SIZE / srcH);
-        const drawW = srcW * rawScale;
-        const drawH = srcH * rawScale;
-        const drawX = Math.round((FRAME_SIZE - drawW) * 0.5);
-        const drawY = Math.round((FRAME_SIZE - drawH) * 0.5);
-        ctx.drawImage(
-          entry.canvas,
-          0,
-          0,
-          srcW,
-          srcH,
-          drawX,
-          drawY,
-          drawW,
-          drawH,
-        );
-      } else {
-        const { bounds } = entry;
-        const safeScale = Math.min(
-          sharedScale,
-          SAFE_MAX_WIDTH / Math.max(1, bounds.width),
-          SAFE_MAX_HEIGHT / Math.max(1, bounds.height),
-        );
-        const drawW = bounds.width * safeScale;
-        const drawH = bounds.height * safeScale;
-        const baselineY =
-          entry.cell.role === 'jump' || entry.cell.role === 'fall'
-            ? getFrameBaselineY(entry.cell.role)
-            : getFrameBaselineY(entry.cell.role, actionLabel);
-        const drawX = Math.round((FRAME_SIZE - drawW) * 0.5);
-        const drawY = Math.round(Math.max(10, baselineY - drawH));
-        ctx.drawImage(
-          entry.canvas,
-          bounds.minX,
-          bounds.minY,
-          bounds.width,
-          bounds.height,
-          drawX,
-          drawY,
-          drawW,
-          drawH,
-        );
-      }
-
-      const url = out.toDataURL('image/png');
-      const boundsOut = measureAlphaBounds(out);
-      const image = await loadImageElement(url);
+      const baselineY =
+        entry.cell.role === 'jump' || entry.cell.role === 'fall'
+          ? getFrameBaselineY(entry.cell.role)
+          : getFrameBaselineY(entry.cell.role, actionLabel);
+      const rendered = renderNormalizedCanvas(
+        entry,
+        sharedScale,
+        baselineY,
+        pivotNormalize,
+      );
+      const image = await loadImageElement(rendered.url);
       normalized[entry.cell.key] = {
         key: entry.cell.key,
         role: entry.cell.role,
         label: entry.cell.defaultLabel,
         grounded: entry.cell.grounded,
-        url,
+        url: rendered.url,
         rawBase64: entry.rawBase64,
         rawMimeType: entry.rawMimeType,
         width: FRAME_SIZE,
         height: FRAME_SIZE,
-        bounds: boundsOut,
+        bounds: rendered.bounds,
         image,
       };
     }),
@@ -538,32 +467,13 @@ export async function packSpriteSheetBlob(sprites: SpriteSet): Promise<Blob> {
   });
 }
 
-function slugifyFilename(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return slug || 'sprite-hop';
-}
-
-function triggerDownload(href: string, filename: string): void {
-  const link = document.createElement('a');
-  link.href = href;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-}
-
 export async function downloadSpriteSheetPng(
   sprites: SpriteSet,
   characterName: string,
 ): Promise<void> {
   const blob = await packSpriteSheetBlob(sprites);
-  const slug = slugifyFilename(characterName);
-  const url = URL.createObjectURL(blob);
-  triggerDownload(url, `${slug}-sheet.png`);
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  const slug = slugifyAssetName(characterName);
+  triggerBlobDownload(blob, `${slug}-sheet.png`);
 }
 
 export function downloadSpriteAtlasJson(
@@ -571,7 +481,7 @@ export function downloadSpriteAtlasJson(
   view: GameView,
   actionLabel?: string,
 ): SpriteAtlasMetadata {
-  const slug = slugifyFilename(characterName);
+  const slug = slugifyAssetName(characterName);
   const atlas = packAtlasMetadata({
     character: characterName,
     view,
@@ -582,8 +492,6 @@ export function downloadSpriteAtlasJson(
   const blob = new Blob([JSON.stringify(atlas, null, 2)], {
     type: 'application/json',
   });
-  const url = URL.createObjectURL(blob);
-  triggerDownload(url, `${slug}-atlas.json`);
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(blob, `${slug}-atlas.json`);
   return atlas;
 }

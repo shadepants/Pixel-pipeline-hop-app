@@ -162,6 +162,53 @@ export function generatePixelNormalMap(
   return createPixelBuffer(out, width, height);
 }
 
+interface DecodedPixelCacheEntry {
+  w: number;
+  h: number;
+  data: Uint8ClampedArray;
+}
+
+const decodedImageCache = new WeakMap<HTMLImageElement, DecodedPixelCacheEntry>();
+const relitOutputCache = new WeakMap<HTMLCanvasElement, ImageData>();
+let relitReadCanvas: HTMLCanvasElement | null = null;
+let relitReadCtx: CanvasRenderingContext2D | null = null;
+
+function readSourcePixels(
+  source: HTMLImageElement | HTMLCanvasElement,
+  w: number,
+  h: number,
+): Uint8ClampedArray | null {
+  if (source instanceof HTMLImageElement) {
+    const cached = decodedImageCache.get(source);
+    if (cached && cached.w === w && cached.h === h) {
+      return cached.data;
+    }
+  }
+
+  if (!relitReadCanvas) {
+    relitReadCanvas = document.createElement('canvas');
+    relitReadCtx = relitReadCanvas.getContext('2d', {
+      colorSpace: 'srgb',
+      willReadFrequently: true,
+    });
+  }
+  if (!relitReadCanvas || !relitReadCtx) return null;
+
+  if (relitReadCanvas.width !== w || relitReadCanvas.height !== h) {
+    relitReadCanvas.width = w;
+    relitReadCanvas.height = h;
+  }
+  relitReadCtx.clearRect(0, 0, w, h);
+  relitReadCtx.imageSmoothingEnabled = false;
+  relitReadCtx.drawImage(source, 0, 0, w, h);
+  const data = relitReadCtx.getImageData(0, 0, w, h).data;
+
+  if (source instanceof HTMLImageElement && source.complete && source.naturalWidth > 0) {
+    decodedImageCache.set(source, { w, h, data });
+  }
+  return data;
+}
+
 /**
  * Software 2.5D relighting helper for crisp pixel-art dynamic lighting previews
  * using albedo + pixel-exact normal map.
@@ -188,51 +235,54 @@ export function renderRelitFrameToCanvas(
     targetCanvas.height = h;
   }
 
-  const outCtx = targetCanvas.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
+  const outCtx = targetCanvas.getContext('2d', {
+    colorSpace: 'srgb',
+    willReadFrequently: true,
+  });
   if (!outCtx) return;
 
-  // Read albedo & normal pixels via temporary canvases
-  const tmpA = document.createElement('canvas');
-  tmpA.width = w;
-  tmpA.height = h;
-  const ctxA = tmpA.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
-  if (!ctxA) return;
-  ctxA.imageSmoothingEnabled = false;
-  ctxA.drawImage(albedo, 0, 0, w, h);
-  const aData = ctxA.getImageData(0, 0, w, h).data;
-
-  const tmpN = document.createElement('canvas');
-  tmpN.width = w;
-  tmpN.height = h;
-  const ctxN = tmpN.getContext('2d', { colorSpace: 'srgb', willReadFrequently: true });
-  if (!ctxN) return;
-  ctxN.imageSmoothingEnabled = false;
-  ctxN.drawImage(normalMap, 0, 0, w, h);
-  const nData = ctxN.getImageData(0, 0, w, h).data;
+  const aData = readSourcePixels(albedo, w, h);
+  const nData = readSourcePixels(normalMap, w, h);
+  if (!aData || !nData) return;
 
   const lLen = Math.hypot(lightDir.x, lightDir.y, lightDir.z) || 1;
   const lx = lightDir.x / lLen;
   const ly = lightDir.y / lLen;
   const lz = lightDir.z / lLen;
 
-  const out = outCtx.createImageData(w, h);
+  // Hoist constant Blinn-Phong half-vector once outside the pixel loop.
+  const hLen = Math.hypot(lx, ly, lz + 1) || 1;
+  const hx = lx / hLen;
+  const hy = ly / hLen;
+  const hz = (lz + 1) / hLen;
+
+  let out = relitOutputCache.get(targetCanvas);
+  if (!out || out.width !== w || out.height !== h) {
+    out = outCtx.createImageData(w, h);
+    relitOutputCache.set(targetCanvas, out);
+  }
   const dst = out.data;
 
   const ambient = 0.34;
   const diffuseGain = 0.88;
+  const inv255x2 = 2 / 255;
+  const totalPixels = w * h;
 
-  for (let i = 0; i < w * h; i += 1) {
+  for (let i = 0; i < totalPixels; i += 1) {
     const off = i * 4;
     const alpha = aData[off + 3];
     if (alpha === 0) {
+      dst[off] = 0;
+      dst[off + 1] = 0;
+      dst[off + 2] = 0;
       dst[off + 3] = 0;
       continue;
     }
 
-    const nx = (nData[off] / 255) * 2 - 1;
-    const nyRaw = (nData[off + 1] / 255) * 2 - 1;
+    const nx = nData[off] * inv255x2 - 1;
+    const nyRaw = nData[off + 1] * inv255x2 - 1;
     const ny = invertY ? -nyRaw : nyRaw;
-    const nz = (nData[off + 2] / 255) * 2 - 1;
+    const nz = nData[off + 2] * inv255x2 - 1;
 
     const ndotl = Math.max(0, nx * lx + ny * ly + nz * lz);
     // Discrete toon/pixel stepped lighting + warm key / cool shadow tint
@@ -240,11 +290,7 @@ export function renderRelitFrameToCanvas(
     const shade = ambient + stepped * diffuseGain;
 
     // Subtle specular glint for 2.5D feel
-    const hx = lx;
-    const hy = ly;
-    const hz = lz + 1;
-    const hLen = Math.hypot(hx, hy, hz) || 1;
-    const ndoth = Math.max(0, (nx * hx + ny * hy + nz * hz) / hLen);
+    const ndoth = Math.max(0, nx * hx + ny * hy + nz * hz);
     const spec = ndoth > 0.88 ? 28 : 0;
 
     // Warm key / cool shadow shift

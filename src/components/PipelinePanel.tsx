@@ -58,6 +58,7 @@ interface PipelinePanelProps {
   config: PixelPipelineConfig;
   qa: PipelineQaReport;
   disabled: boolean;
+  hasPixelEdits: () => boolean;
   onChangeConfig: (updater: (prev: PixelPipelineConfig) => PixelPipelineConfig) => void;
   onChangeStageRenderMode: (mode: StageRenderMode) => void;
   onDownloadHex: () => void;
@@ -68,6 +69,7 @@ export function PipelinePanel({
   config,
   qa,
   disabled,
+  hasPixelEdits,
   onChangeConfig,
   onChangeStageRenderMode,
   onDownloadHex,
@@ -77,6 +79,23 @@ export function PipelinePanel({
   const paletteFileRef = useRef<HTMLInputElement | null>(null);
   const [importError, setImportError] = useState<string | null>(null);
   const [importInfo, setImportInfo] = useState<string | null>(null);
+  const [pendingResolution, setPendingResolution] =
+    useState<PixelResolution | null>(null);
+
+  const applyResolution = (resolution: PixelResolution) => {
+    setPendingResolution(null);
+    onChangeConfig((prev) => ({ ...prev, resolution }));
+  };
+
+  const handlePickResolution = (resolution: PixelResolution) => {
+    if (resolution === config.resolution) {
+      setPendingResolution(null);
+    } else if (hasPixelEdits()) {
+      setPendingResolution(resolution);
+    } else {
+      applyResolution(resolution);
+    }
+  };
 
   const selectedRecovery =
     RECOVERY_OPTIONS.find((r) => r.id === config.recoveryMethod) ??
@@ -223,16 +242,39 @@ export function PipelinePanel({
                       className={`seg-btn ${config.resolution === res ? 'is-active' : ''}`}
                       onClick={(e: { currentTarget: HTMLButtonElement }) => {
                         e.currentTarget.blur();
-                        onChangeConfig((prev) => ({
-                          ...prev,
-                          resolution: res,
-                        }));
+                        handlePickResolution(res);
                       }}
                     >
                       {res}
                     </button>
                   ))}
                 </div>
+                {pendingResolution !== null && (
+                  <div className="inline-notice resolution-confirm" role="alert">
+                    <p>
+                      Switching to {pendingResolution}×{pendingResolution}{' '}
+                      clears your manual pixel edits. To get them back, switch
+                      back to {config.resolution}×{config.resolution}, then
+                      press Undo.
+                    </p>
+                    <div className="resolution-confirm-actions">
+                      <button
+                        type="button"
+                        className="btn btn-secondary btn-compact"
+                        onClick={() => setPendingResolution(null)}
+                      >
+                        Keep edits
+                      </button>
+                      <button
+                        type="button"
+                        className="btn btn-primary btn-compact"
+                        onClick={() => applyResolution(pendingResolution)}
+                      >
+                        Switch and clear
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
 
               <div className="pipe-field">

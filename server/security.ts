@@ -77,6 +77,33 @@ export function isProductionRuntime(): boolean {
 }
 
 /**
+ * Whether server.ts should mount Vite's dev middleware instead of static dist/.
+ * True for local `npm run dev` and for AI Studio's dev preview container
+ * (`K_SERVICE=ais-dev-*` / `APP_URL=https://ais-dev-*` with explicit
+ * `VITE_DEV=true` and `NODE_ENV=development`), while keeping
+ * `resolveRuntimeMode() === 'production'` so Cloud Run API origin checks stay
+ * fail-closed (no localhost or missing-Origin bypass).
+ */
+export function shouldMountViteDevMiddleware(
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  if (env.VITE_DEV !== 'true' || env.NODE_ENV !== 'development') {
+    return false;
+  }
+  const mode = resolveRuntimeMode(env);
+  if (mode === 'development') return true;
+  if (mode === 'production') {
+    const service = env.K_SERVICE?.trim() ?? '';
+    const appUrl = env.APP_URL?.trim() ?? '';
+    return (
+      service.startsWith('ais-dev-') ||
+      appUrl.startsWith('https://ais-dev-')
+    );
+  }
+  return false;
+}
+
+/**
  * Number of proxy hops Express should trust for req.ip (audit P0-2).
  * Assumed topology: AI Studio / Cloud Run, where exactly one Google
  * front-end hop appends the client IP to X-Forwarded-For, so the default

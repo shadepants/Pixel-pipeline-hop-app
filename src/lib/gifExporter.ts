@@ -20,6 +20,7 @@ import {
   type ExportScale,
   scaleRgbaBufferNearest,
   slugifyAssetName,
+  triggerBlobDownload,
 } from './engineExporters.ts';
 import {
   clampFps,
@@ -46,22 +47,12 @@ export interface GifEncodeResult {
 
 function scaleImageDataNearest(src: ImageData, scale: ExportScale): ImageData {
   if (scale === 1) return src;
-  const outW = src.width * scale;
-  const outH = src.height * scale;
-  const out = new Uint8ClampedArray(outW * outH * 4);
-  for (let y = 0; y < outH; y += 1) {
-    const sy = Math.floor(y / scale);
-    for (let x = 0; x < outW; x += 1) {
-      const sx = Math.floor(x / scale);
-      const srcOff = (sy * src.width + sx) * 4;
-      const dstOff = (y * outW + x) * 4;
-      out[dstOff] = src.data[srcOff];
-      out[dstOff + 1] = src.data[srcOff + 1];
-      out[dstOff + 2] = src.data[srcOff + 2];
-      out[dstOff + 3] = src.data[srcOff + 3];
-    }
-  }
-  return createPixelBuffer(out, outW, outH);
+  const scaled = scaleRgbaBufferNearest(
+    src,
+    src.width * scale,
+    src.height * scale,
+  );
+  return createPixelBuffer(scaled.data, scaled.width, scaled.height);
 }
 
 /**
@@ -292,14 +283,7 @@ export async function downloadAnimatedGif(
   const safeCopy = new Uint8Array(encoded.bytes.byteLength);
   safeCopy.set(encoded.bytes);
   const blob = new Blob([safeCopy], { type: 'image/gif' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${slug}${scaleTag}.gif`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(blob, `${slug}${scaleTag}.gif`);
 
   return encoded;
 }

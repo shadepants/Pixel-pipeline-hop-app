@@ -19,28 +19,12 @@ import {
 } from './frameStore.ts';
 import { serializeGplPalette, serializeHexPalette } from './oklab.ts';
 import { formatActionDisplay } from './prompts.ts';
+import { slugifyAssetName, triggerBlobDownload } from './browserExport.ts';
 import { loadImageElement } from './spritePacker.ts';
 
+export { slugifyAssetName, triggerBlobDownload };
+
 export type ExportScale = 1 | 2 | 4 | 8;
-
-export function slugifyAssetName(name: string): string {
-  const slug = name
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/^-+|-+$/g, '');
-  return slug || 'sprite-hop';
-}
-
-function triggerBlobDownload(blob: Blob, filename: string): void {
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
-}
 
 /**
  * Packs a horizontal sheet (albedo or _n tangent-space normals) across enabled frames
@@ -244,22 +228,29 @@ export function packSheetRgbaBuffer(
  */
 export function scaleRgbaBufferNearest(
   src: ImageData,
-  cellSize: number,
+  targetWidth: number,
+  targetHeight: number = targetWidth,
 ): { width: number; height: number; data: Uint8ClampedArray<ArrayBuffer> } {
-  const data = new Uint8ClampedArray(cellSize * cellSize * 4);
-  for (let y = 0; y < cellSize; y += 1) {
-    const sy = Math.min(src.height - 1, Math.floor((y / cellSize) * src.height));
-    for (let x = 0; x < cellSize; x += 1) {
-      const sx = Math.min(src.width - 1, Math.floor((x / cellSize) * src.width));
+  const data = new Uint8ClampedArray(targetWidth * targetHeight * 4);
+  for (let y = 0; y < targetHeight; y += 1) {
+    const sy = Math.min(
+      src.height - 1,
+      Math.floor((y / targetHeight) * src.height),
+    );
+    for (let x = 0; x < targetWidth; x += 1) {
+      const sx = Math.min(
+        src.width - 1,
+        Math.floor((x / targetWidth) * src.width),
+      );
       const srcOff = (sy * src.width + sx) * 4;
-      const dstOff = (y * cellSize + x) * 4;
+      const dstOff = (y * targetWidth + x) * 4;
       data[dstOff] = src.data[srcOff];
       data[dstOff + 1] = src.data[srcOff + 1];
       data[dstOff + 2] = src.data[srcOff + 2];
       data[dstOff + 3] = src.data[srcOff + 3];
     }
   }
-  return { width: cellSize, height: cellSize, data };
+  return { width: targetWidth, height: targetHeight, data };
 }
 
 export async function downloadPipelineSheetPng(

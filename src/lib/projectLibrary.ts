@@ -95,6 +95,19 @@ export function createMemoryProjectStorage(): ProjectStorageAdapter {
   };
 }
 
+function isQuotaExceededError(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const candidate = err as { name?: unknown; code?: unknown };
+  return (
+    candidate.name === 'QuotaExceededError' ||
+    candidate.name === 'NS_ERROR_DOM_QUOTA_REACHED' ||
+    candidate.code === 22
+  );
+}
+
+const QUOTA_EXCEEDED_MESSAGE =
+  'Browser storage quota exceeded. Delete older saved projects in the Library drawer and try again.';
+
 function openLibraryDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof indexedDB === 'undefined') {
@@ -118,35 +131,74 @@ function openLibraryDb(): Promise<IDBDatabase> {
 }
 
 /**
- * Native browser IndexedDB storage adapter (zero external dependencies).
+ * Native browser IndexedDB storage adapter (zero external dependencies)
+ * with lazy shared connection reuse and automatic recovery on close/upgrade.
  */
 export function createIndexedDbProjectStorage(): ProjectStorageAdapter {
-  return {
-    async list() {
-      const db = await openLibraryDb();
-      try {
-        return await new Promise<SavedSpriteProject[]>((resolve, reject) => {
-          const tx = db.transaction(LIBRARY_STORE_NAME, 'readonly');
-          const store = tx.objectStore(LIBRARY_STORE_NAME);
-          const req = store.getAll();
-          req.onsuccess = () => {
-            const rows = (req.result as SavedSpriteProject[]) ?? [];
-            rows.sort((a, b) => b.savedAt - a.savedAt);
-            resolve(rows);
+  let dbPromise: Promise<IDBDatabase> | null = null;
+
+  const getDb = (): Promise<IDBDatabase> => {
+    if (!dbPromise) {
+      dbPromise = openLibraryDb()
+        .then((db) => {
+          db.onclose = () => {
+            dbPromise = null;
           };
-          req.onerror = () =>
-            reject(req.error ?? new Error('Failed to read saved projects.'));
+          db.onversionchange = () => {
+            dbPromise = null;
+            db.close();
+          };
+          return db;
+        })
+        .catch((err) => {
+          dbPromise = null;
+          throw err;
         });
-      } finally {
-        db.close();
+    }
+    return dbPromise;
+  };
+
+  async function withDb<T>(operation: (db: IDBDatabase) => Promise<T>): Promise<T> {
+    try {
+      const db = await getDb();
+      return await operation(db);
+    } catch (err) {
+      if (
+        err &&
+        typeof err === 'object' &&
+        (err as { name?: unknown }).name === 'InvalidStateError'
+      ) {
+        dbPromise = null;
+        const db = await getDb();
+        return await operation(db);
       }
+      throw err;
+    }
+  }
+
+  return {
+    list() {
+      return withDb(
+        (db) =>
+          new Promise<SavedSpriteProject[]>((resolve, reject) => {
+            const tx = db.transaction(LIBRARY_STORE_NAME, 'readonly');
+            const store = tx.objectStore(LIBRARY_STORE_NAME);
+            const req = store.getAll();
+            req.onsuccess = () => {
+              const rows = (req.result as SavedSpriteProject[]) ?? [];
+              rows.sort((a, b) => b.savedAt - a.savedAt);
+              resolve(rows);
+            };
+            req.onerror = () =>
+              reject(req.error ?? new Error('Failed to read saved projects.'));
+          }),
+      );
     },
 
-    async get(id: string) {
-      const db = await openLibraryDb();
-      try {
-        return await new Promise<SavedSpriteProject | null>(
-          (resolve, reject) => {
+    get(id: string) {
+      return withDb(
+        (db) =>
+          new Promise<SavedSpriteProject | null>((resolve, reject) => {
             const tx = db.transaction(LIBRARY_STORE_NAME, 'readonly');
             const store = tx.objectStore(LIBRARY_STORE_NAME);
             const req = store.get(id);
@@ -154,43 +206,44 @@ export function createIndexedDbProjectStorage(): ProjectStorageAdapter {
               resolve((req.result as SavedSpriteProject | undefined) ?? null);
             req.onerror = () =>
               reject(req.error ?? new Error('Failed to load project.'));
-          },
-        );
-      } finally {
-        db.close();
-      }
+          }),
+      );
     },
 
-    async put(project: SavedSpriteProject) {
-      const db = await openLibraryDb();
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(LIBRARY_STORE_NAME, 'readwrite');
-          const store = tx.objectStore(LIBRARY_STORE_NAME);
-          store.put(project);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () =>
-            reject(tx.error ?? new Error('Failed to save project to IndexedDB.'));
-        });
-      } finally {
-        db.close();
-      }
+    put(project: SavedSpriteProject) {
+      return withDb(
+        (db) =>
+          new Promise<void>((resolve, reject) => {
+            const tx = db.transaction(LIBRARY_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(LIBRARY_STORE_NAME);
+            const req = store.put(project);
+            const fail = (err: unknown) => {
+              if (isQuotaExceededError(err)) {
+                reject(new Error(QUOTA_EXCEEDED_MESSAGE));
+                return;
+              }
+              reject(err ?? new Error('Failed to save project to IndexedDB.'));
+            };
+            req.onerror = () => fail(req.error ?? tx.error);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => fail(tx.error ?? req.error);
+            tx.onabort = () => fail(tx.error ?? req.error);
+          }),
+      );
     },
 
-    async remove(id: string) {
-      const db = await openLibraryDb();
-      try {
-        await new Promise<void>((resolve, reject) => {
-          const tx = db.transaction(LIBRARY_STORE_NAME, 'readwrite');
-          const store = tx.objectStore(LIBRARY_STORE_NAME);
-          store.delete(id);
-          tx.oncomplete = () => resolve();
-          tx.onerror = () =>
-            reject(tx.error ?? new Error('Failed to delete saved project.'));
-        });
-      } finally {
-        db.close();
-      }
+    remove(id: string) {
+      return withDb(
+        (db) =>
+          new Promise<void>((resolve, reject) => {
+            const tx = db.transaction(LIBRARY_STORE_NAME, 'readwrite');
+            const store = tx.objectStore(LIBRARY_STORE_NAME);
+            store.delete(id);
+            tx.oncomplete = () => resolve();
+            tx.onerror = () =>
+              reject(tx.error ?? new Error('Failed to delete saved project.'));
+          }),
+      );
     },
   };
 }

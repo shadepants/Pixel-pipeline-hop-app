@@ -5,6 +5,7 @@ import {
   renderSheetCanvas,
   scaleRgbaBufferNearest,
   slugifyAssetName,
+  triggerBlobDownload,
 } from './engineExporters.ts';
 import {
   getActiveFrameLayer,
@@ -365,12 +366,5 @@ export async function downloadSpriteZipBundle(options: {
   const safeCopy = new Uint8Array(zipBytes.byteLength);
   safeCopy.set(zipBytes);
   const blob = new Blob([safeCopy], { type: 'application/zip' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = `${slug}-bundle${scaleTag}.zip`;
-  document.body.appendChild(link);
-  link.click();
-  link.remove();
-  globalThis.setTimeout(() => URL.revokeObjectURL(url), 1000);
+  triggerBlobDownload(blob, `${slug}-bundle${scaleTag}.zip`);
 }

@@ -1,7 +1,10 @@
 import 'dotenv/config';
 import path from 'node:path';
 import { createApiApp, mountStaticDist } from './server/app.ts';
-import { resolveRuntimeMode } from './server/security.ts';
+import {
+  resolveRuntimeMode,
+  shouldMountViteDevMiddleware,
+} from './server/security.ts';
 
 function resolvePort(): number {
   const raw = process.env.PORT;
@@ -28,7 +31,7 @@ async function startServer(): Promise<void> {
 
   const app = createApiApp();
 
-  if (mode === 'development') {
+  if (shouldMountViteDevMiddleware()) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },

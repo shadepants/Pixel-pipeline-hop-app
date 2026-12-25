@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   getActiveFrameLayer,
   getEnabledLoadedFrames,
@@ -8,6 +15,12 @@ import { hexToRgb, rgbToHex } from '../lib/oklab.ts';
 import type { OnionSkinMode, SpriteFrameItem } from '../types.ts';
 
 type EditorTool = 'pencil' | 'eraser' | 'fill' | 'pick';
+
+export interface PixelStudioHandle {
+  /** Saves unsaved strokes to the frame store. Call before leaving the editor. */
+  commitPendingEdits: () => void;
+  hasPendingEdits: () => boolean;
+}
 
 export interface PixelStudioProps {
   frames: readonly SpriteFrameItem[];
@@ -20,6 +33,7 @@ export interface PixelStudioProps {
   onClose?: () => void;
   onSaveFrame: (frameId: string, imageData: ImageData) => void;
   onResetFrame: (frameId: string) => void;
+  studioHandleRef?: { current: PixelStudioHandle | null };
 }
 
 export interface PixelEditorModalProps {
@@ -146,28 +160,36 @@ function decodeLayerToImageData(frame: SpriteFrameItem): ImageData | null {
 
 function drawTintedOnionGhost(
   ctx: CanvasRenderingContext2D,
+  srcCanvas: HTMLCanvasElement,
+  tintCanvas: HTMLCanvasElement,
   ghostData: ImageData,
   tintHex: string,
   cw: number,
   ch: number,
 ): void {
-  const srcCanvas = document.createElement('canvas');
-  srcCanvas.width = ghostData.width;
-  srcCanvas.height = ghostData.height;
+  if (srcCanvas.width !== ghostData.width || srcCanvas.height !== ghostData.height) {
+    srcCanvas.width = ghostData.width;
+    srcCanvas.height = ghostData.height;
+  }
   const sCtx = srcCanvas.getContext('2d', { colorSpace: 'srgb' });
   if (!sCtx) return;
+  sCtx.clearRect(0, 0, ghostData.width, ghostData.height);
   sCtx.putImageData(ghostData, 0, 0);
 
-  const tintCanvas = document.createElement('canvas');
-  tintCanvas.width = ghostData.width;
-  tintCanvas.height = ghostData.height;
+  if (tintCanvas.width !== ghostData.width || tintCanvas.height !== ghostData.height) {
+    tintCanvas.width = ghostData.width;
+    tintCanvas.height = ghostData.height;
+  }
   const tCtx = tintCanvas.getContext('2d', { colorSpace: 'srgb' });
   if (!tCtx) return;
+  tCtx.clearRect(0, 0, ghostData.width, ghostData.height);
+  tCtx.globalCompositeOperation = 'source-over';
   tCtx.imageSmoothingEnabled = false;
   tCtx.drawImage(srcCanvas, 0, 0);
   tCtx.globalCompositeOperation = 'source-atop';
   tCtx.fillStyle = tintHex;
   tCtx.fillRect(0, 0, ghostData.width, ghostData.height);
+  tCtx.globalCompositeOperation = 'source-over';
 
   ctx.save();
   ctx.globalAlpha = 0.25;
@@ -187,8 +209,16 @@ export function PixelStudioWorkspace({
   onClose,
   onSaveFrame,
   onResetFrame,
+  studioHandleRef,
 }: PixelStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const workingCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onionSrcCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const onionTintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const checkerCacheRef = useRef<{ step: number; pattern: CanvasPattern | null }>({
+    step: 0,
+    pattern: null,
+  });
   const workingRef = useRef<ImageData | null>(null);
   const prevOnionRef = useRef<ImageData | null>(null);
   const nextOnionRef = useRef<ImageData | null>(null);
@@ -263,31 +293,72 @@ export function PixelStudioWorkspace({
     const pxH = ch / h;
 
     const checkerStep = Math.max(8, Math.round(pxW * 0.5));
-    for (let y = 0; y < ch; y += checkerStep) {
-      for (let x = 0; x < cw; x += checkerStep) {
-        const alt =
-          ((Math.floor(x / checkerStep) + Math.floor(y / checkerStep)) & 1) ===
-          0;
-        ctx.fillStyle = alt ? '#F8F6F1' : '#E6E2D8';
-        ctx.fillRect(x, y, checkerStep, checkerStep);
+    if (
+      checkerCacheRef.current.step !== checkerStep ||
+      !checkerCacheRef.current.pattern
+    ) {
+      const tile = document.createElement('canvas');
+      tile.width = checkerStep * 2;
+      tile.height = checkerStep * 2;
+      const tileCtx = tile.getContext('2d', { colorSpace: 'srgb' });
+      if (tileCtx) {
+        tileCtx.fillStyle = '#F8F6F1';
+        tileCtx.fillRect(0, 0, tile.width, tile.height);
+        tileCtx.fillStyle = '#E6E2D8';
+        tileCtx.fillRect(checkerStep, 0, checkerStep, checkerStep);
+        tileCtx.fillRect(0, checkerStep, checkerStep, checkerStep);
+        checkerCacheRef.current = {
+          step: checkerStep,
+          pattern: ctx.createPattern(tile, 'repeat'),
+        };
       }
     }
+    ctx.fillStyle = checkerCacheRef.current.pattern ?? '#F8F6F1';
+    ctx.fillRect(0, 0, cw, ch);
 
     // 25% cyan/magenta onion skin ghosts (editor canvas only; never baked into saved pixel data)
     if (onionMode !== 'off') {
+      if (!onionSrcCanvasRef.current) {
+        onionSrcCanvasRef.current = document.createElement('canvas');
+      }
+      if (!onionTintCanvasRef.current) {
+        onionTintCanvasRef.current = document.createElement('canvas');
+      }
       if (prevOnionRef.current) {
-        drawTintedOnionGhost(ctx, prevOnionRef.current, '#0EA5E9', cw, ch);
+        drawTintedOnionGhost(
+          ctx,
+          onionSrcCanvasRef.current,
+          onionTintCanvasRef.current,
+          prevOnionRef.current,
+          '#0EA5E9',
+          cw,
+          ch,
+        );
       }
       if (onionMode === 'prev-next' && nextOnionRef.current) {
-        drawTintedOnionGhost(ctx, nextOnionRef.current, '#E11D48', cw, ch);
+        drawTintedOnionGhost(
+          ctx,
+          onionSrcCanvasRef.current,
+          onionTintCanvasRef.current,
+          nextOnionRef.current,
+          '#E11D48',
+          cw,
+          ch,
+        );
       }
     }
 
-    const tmp = document.createElement('canvas');
-    tmp.width = w;
-    tmp.height = h;
+    if (!workingCanvasRef.current) {
+      workingCanvasRef.current = document.createElement('canvas');
+    }
+    const tmp = workingCanvasRef.current;
+    if (tmp.width !== w || tmp.height !== h) {
+      tmp.width = w;
+      tmp.height = h;
+    }
     const tCtx = tmp.getContext('2d', { colorSpace: 'srgb' });
     if (tCtx) {
+      tCtx.clearRect(0, 0, w, h);
       tCtx.putImageData(img, 0, 0);
       ctx.imageSmoothingEnabled = false;
       ctx.drawImage(tmp, 0, 0, cw, ch);
@@ -320,6 +391,11 @@ export function PixelStudioWorkspace({
       ctx.setLineDash([]);
     }
   }, [mirrorX, onionMode, showGrid]);
+
+  // Read through a ref so toggling grid/mirror/onion skin only redraws. As an
+  // effect dependency it would reload the frame and drop unsaved strokes.
+  const redrawCanvasRef = useRef(redrawCanvas);
+  redrawCanvasRef.current = redrawCanvas;
 
   // Decode selected frame + neighboring enabled onion-skin ghosts whenever activeFrame changes
   const activeLayerSig = activeFrame
@@ -358,14 +434,13 @@ export function PixelStudioWorkspace({
     setCanUndo(false);
     setCanRedo(false);
     setDirty(false);
-    redrawCanvas();
+    redrawCanvasRef.current();
   }, [
     pipelineEnabled,
     activeFrame,
     activeLayerSig,
     enabledFrames,
     loadedFrames,
-    redrawCanvas,
   ]);
 
   useEffect(() => {
@@ -508,12 +583,18 @@ export function PixelStudioWorkspace({
     setDirty(false);
   };
 
+  const commitPendingEdits = () => {
+    if (dirty) handleCommit();
+  };
+
+  useImperativeHandle(studioHandleRef, () => ({
+    commitPendingEdits,
+    hasPendingEdits: () => dirty,
+  }));
+
   const handleStepFrame = (delta: -1 | 1) => {
     if (loadedFrames.length <= 1 || !activeFrame) return;
-    if (dirty && workingRef.current) {
-      onSaveFrame(activeFrame.id, cloneImageData(workingRef.current));
-      setDirty(false);
-    }
+    commitPendingEdits();
     const idx = loadedFrames.findIndex((f) => f.id === activeFrame.id);
     const nextIdx =
       (idx + delta + loadedFrames.length) % loadedFrames.length;
@@ -637,10 +718,7 @@ export function PixelStudioWorkspace({
               aria-selected={isCurrent}
               className={`pixel-frame-tab ${isCurrent ? 'is-active' : ''} ${!frame.enabled ? 'is-disabled' : ''}`}
               onClick={() => {
-                if (dirty && workingRef.current) {
-                  onSaveFrame(activeFrame.id, cloneImageData(workingRef.current));
-                  setDirty(false);
-                }
+                commitPendingEdits();
                 setActiveFrameId(frame.id);
               }}
             >
@@ -863,17 +941,24 @@ export function PixelEditorModal({
   onSaveFrame,
   onResetFrame,
 }: PixelEditorModalProps) {
+  const studioHandleRef = useRef<PixelStudioHandle | null>(null);
+
+  const handleClose = useCallback(() => {
+    studioHandleRef.current?.commitPendingEdits();
+    onClose();
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, handleClose]);
 
   if (!open) return null;
 
@@ -883,7 +968,7 @@ export function PixelEditorModal({
       role="dialog"
       aria-modal="true"
       aria-label="1x Pixel Touch-Up Editor"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         className="pixel-editor-modal-inner"
@@ -897,9 +982,10 @@ export function PixelEditorModal({
           pipelineEnabled={pipelineEnabled}
           embedded={false}
           onEnablePipeline={onEnablePipeline}
-          onClose={onClose}
+          onClose={handleClose}
           onSaveFrame={onSaveFrame}
           onResetFrame={onResetFrame}
+          studioHandleRef={studioHandleRef}
         />
       </div>
     </div>
