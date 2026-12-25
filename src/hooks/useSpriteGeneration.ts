@@ -12,6 +12,7 @@ import {
   createFrameItemsFromSpriteSet,
   EMPTY_FRAME_HISTORY,
   getActiveFrameLayer,
+  hasFrameImage,
   isLegacyFrameKey,
   spriteSetFromFrameItems,
   updateFrameManualEdit,
@@ -71,6 +72,12 @@ export interface GenerationCostSummary {
   upstreamAttempts: number;
 }
 
+interface PreRunFrames {
+  frames: SpriteFrameItem[];
+  rawFrames: Record<string, { base64: string; mimeType: string } | undefined>;
+  gridAdherence: GridAdherenceReport | null;
+}
+
 export interface UseSpriteGenerationArgs {
   source: SourceInput | null;
   view: GameView;
@@ -78,6 +85,7 @@ export interface UseSpriteGenerationArgs {
   generationMode: GenerationMode;
   displayActionLabel: string;
   baseFrames: SpriteFrameItem[];
+  baseFramesRef: MutableRefObject<SpriteFrameItem[]>;
   displayFrames: SpriteFrameItem[];
   pipelineConfig: PixelPipelineConfig;
   qaReport: PipelineQaReport;
@@ -105,6 +113,7 @@ export function useSpriteGeneration({
   generationMode,
   displayActionLabel,
   baseFrames,
+  baseFramesRef,
   displayFrames,
   pipelineConfig,
   qaReport,
@@ -138,6 +147,8 @@ export function useSpriteGeneration({
     upstreamAttempts: 0,
   });
   const abortRef = useRef<AbortController | null>(null);
+  // Memento of the workspace taken when a run starts, so Cancel can put it back
+  const preRunFramesRef = useRef<PreRunFrames | null>(null);
 
   const isBusy = pendingFrames.size > 0 || isRegeneratingCell;
 
@@ -150,6 +161,14 @@ export function useSpriteGeneration({
     generationCostRef.current.upstreamAttempts += attempts ?? 1;
     setLastGenerationCost({ ...generationCostRef.current });
   }, []);
+
+  const rememberPreRunFrames = useCallback(() => {
+    preRunFramesRef.current = {
+      frames: baseFramesRef.current,
+      rawFrames: { ...rawFramesRef.current },
+      gridAdherence,
+    };
+  }, [baseFramesRef, gridAdherence, rawFramesRef]);
 
   useEffect(() => {
     return () => {
@@ -183,6 +202,7 @@ export function useSpriteGeneration({
   const resetGenerationState = useCallback(() => {
     abortRef.current?.abort();
     abortRef.current = null;
+    preRunFramesRef.current = null;
     setPendingFrames(new Set());
     setIsRegeneratingCell(false);
     setPendingCellRegen(null);
@@ -190,7 +210,8 @@ export function useSpriteGeneration({
     setPhaseLabel('');
   }, []);
 
-  // User-triggered cancellation of the active generation run (preserves current frames/settings)
+  // User-triggered cancellation: restores the frames from before the run. When
+  // there were none, keeps whatever has already been drawn (and paid for).
   const handleCancelGeneration = useCallback(() => {
     if (!abortRef.current && pendingFrames.size === 0 && !isRegeneratingCell) {
       return;
@@ -201,7 +222,21 @@ export function useSpriteGeneration({
     setIsRegeneratingCell(false);
     setPhaseLabel('');
     setErrorNotice(null);
-  }, [isRegeneratingCell, pendingFrames.size, setErrorNotice]);
+
+    const preRun = preRunFramesRef.current;
+    preRunFramesRef.current = null;
+    if (preRun?.frames.some(hasFrameImage)) {
+      rawFramesRef.current = preRun.rawFrames;
+      setGridAdherence(preRun.gridAdherence);
+      setBaseFrames(preRun.frames);
+    }
+  }, [
+    isRegeneratingCell,
+    pendingFrames.size,
+    rawFramesRef,
+    setBaseFrames,
+    setErrorNotice,
+  ]);
 
   // Direct local CPU ($0) pixelization of uploaded image without invoking AI generation
   const handlePixelizeDirect = useCallback(async () => {
@@ -248,6 +283,7 @@ export function useSpriteGeneration({
     abortRef.current?.abort();
     const controller = new AbortController();
     abortRef.current = controller;
+    rememberPreRunFrames();
 
     const targetGrid = gridSize;
     const spec = getGridSpec(targetGrid);
@@ -334,6 +370,7 @@ export function useSpriteGeneration({
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
+        preRunFramesRef.current = null;
         setPendingFrames(new Set());
         setPhaseLabel('');
       }
@@ -347,6 +384,7 @@ export function useSpriteGeneration({
     pipelineConfig.pivotNormalize,
     rawFramesRef,
     recordUpstreamAttempts,
+    rememberPreRunFrames,
     resolveSourceBase64,
     retryCountdownSec,
     setBaseFrames,
@@ -367,6 +405,7 @@ export function useSpriteGeneration({
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      rememberPreRunFrames();
 
       const targetGrid = overrideGrid ?? gridSize;
       const spec = getGridSpec(targetGrid);
@@ -635,6 +674,7 @@ export function useSpriteGeneration({
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
+          preRunFramesRef.current = null;
           setPendingFrames(new Set());
           setPhaseLabel('');
         }
@@ -649,6 +689,7 @@ export function useSpriteGeneration({
       pipelineConfig.pivotNormalize,
       rawFramesRef,
       recordUpstreamAttempts,
+      rememberPreRunFrames,
       resolveSourceBase64,
       retryCountdownSec,
       setBaseFrames,
@@ -675,6 +716,7 @@ export function useSpriteGeneration({
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
+      rememberPreRunFrames();
 
       const actionForRun = displayActionLabel;
       const frameTitle =
@@ -747,6 +789,7 @@ export function useSpriteGeneration({
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
+          preRunFramesRef.current = null;
           setPendingFrames(new Set());
           setPhaseLabel('');
         }
@@ -761,6 +804,7 @@ export function useSpriteGeneration({
       pipelineConfig.pivotNormalize,
       rawFramesRef,
       recordUpstreamAttempts,
+      rememberPreRunFrames,
       resolveSourceBase64,
       retryCountdownSec,
       setBaseFrames,

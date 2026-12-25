@@ -892,6 +892,13 @@ img {
   margin: 0;
 }
 
+.resolution-confirm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
 .notice-error {
   background: #fdf0ed;
   border-color: rgba(201, 59, 30, 0.38);

@@ -528,4 +528,47 @@ describe('Phase 2: Dynamic Frame Store, Frame Debugger, FPS & Parity', () => {
     });
     assert.ok(atlasOn.frames.idle.pivot.y > 0.8);
   });
+
+  test('Pixel edits cleared by a resolution change come back with Undo', () => {
+    const {
+      captureFrameEditSnapshot,
+      clearAllManualEdits,
+      createFrameItemsFromBuffers,
+      EMPTY_FRAME_HISTORY,
+      pushFrameHistory,
+      undoFrameHistory,
+      updateFrameManualEdit,
+    } = frameStoreMod;
+    const { createPixelBuffer, processFrameItemsBuffers } = pipelineMod;
+
+    const base = createFrameItemsFromBuffers([
+      { key: 'idle', imageData: makeRichFixtureFrame(createPixelBuffer) },
+    ]);
+    const edit = createPixelBuffer(
+      new Uint8ClampedArray(32 * 32 * 4).fill(255),
+      32,
+      32,
+    );
+    const edited = updateFrameManualEdit(base, base[0].id, edit);
+    const history = pushFrameHistory(
+      EMPTY_FRAME_HISTORY,
+      captureFrameEditSnapshot(edited),
+    );
+    const cleared = clearAllManualEdits(edited);
+    assert.equal(cleared[0].manualEdit, null);
+
+    const undone = undoFrameHistory(cleared, history);
+    assert.deepEqual([...undone.frames[0].manualEdit.data], [...edit.data]);
+
+    const run = (resolution) =>
+      processFrameItemsBuffers(undone.frames, {
+        ...typesMod.DEFAULT_PIPELINE_CONFIG,
+        enabled: true,
+        resolution,
+      }).framesById[base[0].id];
+    assert.deepEqual([...run(32).data], [...edit.data]);
+    // An edit made at another size must never be stamped onto this one.
+    assert.equal(run(48).width, 48);
+    assert.notDeepEqual([...run(48).data].slice(0, 4), [255, 255, 255, 255]);
+  });
 });

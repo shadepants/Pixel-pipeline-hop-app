@@ -12,6 +12,7 @@ import { PipelineQaBar } from './components/PipelineQaBar.tsx';
 import {
   PixelEditorModal,
   PixelStudioWorkspace,
+  type PixelStudioHandle,
 } from './components/PixelEditorModal.tsx';
 import { SketchModal } from './components/SketchModal.tsx';
 import { SpriteStrip } from './components/SpriteStrip.tsx';
@@ -57,6 +58,7 @@ import {
   type GenerationMode,
   type GridSize,
   type OnionSkinMode,
+  type PixelPipelineConfig,
   type SourceInput,
   type SpriteFrameItem,
   type SpriteSet,
@@ -114,6 +116,7 @@ export function App() {
   const loadSeqRef = useRef(0);
   const stripContainerRef = useRef<HTMLDivElement | null>(null);
   const stageHandleRef = useRef<TestStageHandle | null>(null);
+  const pixelStudioHandleRef = useRef<PixelStudioHandle | null>(null);
 
   const setErrorNotice = useCallback((message: string | null) => {
     setNotice(message ? { kind: 'error', message } : null);
@@ -134,6 +137,30 @@ export function App() {
     [actionInput],
   );
 
+  const commitFrameMutation = useCallback(
+    (mutator: (prev: SpriteFrameItem[]) => SpriteFrameItem[]) => {
+      const current = baseFramesRef.current;
+      const next = mutator(current);
+      if (next === current) return;
+      const snapshot = captureFrameEditSnapshot(current);
+      // Update the ref now so a second change in the same event builds on this one
+      baseFramesRef.current = next;
+      setFrameHistory((hist) => pushFrameHistory(hist, snapshot));
+      setBaseFrames(next);
+    },
+    [],
+  );
+
+  const handleClearAllManualEdits = useCallback(() => {
+    commitFrameMutation((prev) =>
+      prev.some((f) => f.manualEdit) ? clearAllManualEdits(prev) : prev,
+    );
+  }, [commitFrameMutation]);
+
+  const commitPendingPixelEdits = useCallback(() => {
+    pixelStudioHandleRef.current?.commitPendingEdits();
+  }, []);
+
   const {
     processedFrames,
     setProcessedFrames,
@@ -150,7 +177,7 @@ export function App() {
     handleEnableBinaryAlpha,
   } = usePixelPipeline({
     baseFrames,
-    setBaseFrames,
+    onClearManualEdits: handleClearAllManualEdits,
     rawFramesRef,
     displayActionLabel,
     renderMode,
@@ -229,6 +256,7 @@ export function App() {
     generationMode,
     displayActionLabel,
     baseFrames,
+    baseFramesRef,
     displayFrames,
     pipelineConfig,
     qaReport,
@@ -496,18 +524,6 @@ export function App() {
     stageHandleRef.current?.previewFrame(frameKey);
   }, []);
 
-  const commitFrameMutation = useCallback(
-    (mutator: (prev: SpriteFrameItem[]) => SpriteFrameItem[]) => {
-      const current = baseFramesRef.current;
-      const next = mutator(current);
-      if (next === current) return;
-      const snapshot = captureFrameEditSnapshot(current);
-      setFrameHistory((hist) => pushFrameHistory(hist, snapshot));
-      setBaseFrames(next);
-    },
-    [],
-  );
-
   const handleToggleFrameEnabled = useCallback(
     (frameId: string) => {
       commitFrameMutation((prev) => toggleFrameEnabled(prev, frameId));
@@ -544,10 +560,6 @@ export function App() {
     },
     [commitFrameMutation],
   );
-
-  const handleClearAllManualEdits = useCallback(() => {
-    commitFrameMutation((prev) => clearAllManualEdits(prev));
-  }, [commitFrameMutation]);
 
   const handleUndoFrameEdit = useCallback(() => {
     const res = undoFrameHistory(baseFramesRef.current, frameHistory);
@@ -622,6 +634,28 @@ export function App() {
     setPixelStudioFocusId(frameId);
     setStageTab('pixel-studio');
   }, []);
+
+  // Pixel Studio unmounts or reloads after each of these, so save strokes first
+  const handleChangeStageTab = useCallback(
+    (tab: StageWorkspaceTab) => {
+      commitPendingPixelEdits();
+      setStageTab(tab);
+    },
+    [commitPendingPixelEdits],
+  );
+
+  const handlePanelConfigChange = useCallback(
+    (updater: (prev: PixelPipelineConfig) => PixelPipelineConfig) => {
+      commitPendingPixelEdits();
+      handleChangePipelineConfig(updater);
+    },
+    [commitPendingPixelEdits, handleChangePipelineConfig],
+  );
+
+  const handleGenerateFromControls = useCallback(() => {
+    commitPendingPixelEdits();
+    handleGeneratePrimary();
+  }, [commitPendingPixelEdits, handleGeneratePrimary]);
 
   const handleChangeFps = useCallback((nextFps: number) => {
     setFps(clampFps(nextFps));
@@ -711,7 +745,7 @@ export function App() {
               onChangeActionInput={setActionInput}
               onChangeGridSize={setGridSize}
               onChangeGenerationMode={setGenerationMode}
-              onGeneratePrimary={handleGeneratePrimary}
+              onGeneratePrimary={handleGenerateFromControls}
               onCancelGeneration={handleCancelGeneration}
             />
 
@@ -756,7 +790,11 @@ export function App() {
                     config={pipelineConfig}
                     qa={qaReport}
                     disabled={isBusy}
-                    onChangeConfig={handleChangePipelineConfig}
+                    hasPixelEdits={() =>
+                      hasManualEdits ||
+                      Boolean(pixelStudioHandleRef.current?.hasPendingEdits())
+                    }
+                    onChangeConfig={handlePanelConfigChange}
                     onChangeStageRenderMode={setRenderMode}
                     onDownloadHex={handleDownloadHex}
                     onDownloadGpl={handleDownloadGpl}
@@ -802,7 +840,7 @@ export function App() {
                     className={`seg-btn stage-tab-btn ${stageTab === 'stage' ? 'is-active' : ''}`}
                     onClick={(e: { currentTarget: HTMLButtonElement }) => {
                       e.currentTarget.blur();
-                      setStageTab('stage');
+                      handleChangeStageTab('stage');
                     }}
                   >
                     Test Stage
@@ -814,7 +852,7 @@ export function App() {
                     className={`seg-btn stage-tab-btn ${stageTab === 'debugger' ? 'is-active' : ''}`}
                     onClick={(e: { currentTarget: HTMLButtonElement }) => {
                       e.currentTarget.blur();
-                      setStageTab('debugger');
+                      handleChangeStageTab('debugger');
                     }}
                   >
                     Frame Debugger
@@ -826,7 +864,7 @@ export function App() {
                     className={`seg-btn stage-tab-btn ${stageTab === 'pixel-studio' ? 'is-active' : ''}`}
                     onClick={(e: { currentTarget: HTMLButtonElement }) => {
                       e.currentTarget.blur();
-                      setStageTab('pixel-studio');
+                      handleChangeStageTab('pixel-studio');
                     }}
                   >
                     Pixel Studio
@@ -930,6 +968,7 @@ export function App() {
                 onEnablePipeline={handleEnablePipeline}
                 onSaveFrame={handleSavePixelEdit}
                 onResetFrame={handleResetPixelEdit}
+                studioHandleRef={pixelStudioHandleRef}
               />
             )}
 
@@ -943,12 +982,17 @@ export function App() {
                 hasManualEdits={hasManualEdits}
                 isBusy={isBusy}
                 retryCountdownSec={retryCountdownSec}
-                onOpenPixelEditor={() =>
-                  setPixelEditorFrameId(displayFrames[0]?.id ?? null)
-                }
+                onOpenPixelEditor={() => {
+                  commitPendingPixelEdits();
+                  setPixelEditorFrameId(displayFrames[0]?.id ?? null);
+                }}
                 onResetManualEdits={handleClearAllManualEdits}
-                onEnableBinaryAlpha={handleEnableBinaryAlpha}
+                onEnableBinaryAlpha={() => {
+                  commitPendingPixelEdits();
+                  handleEnableBinaryAlpha();
+                }}
                 onFallbackChaining={() => {
+                  commitPendingPixelEdits();
                   const fallbackGrid = gridAdherence?.gridSize ?? gridSize;
                   setGridSize(fallbackGrid);
                   setGenerationMode('chaining');
@@ -1004,7 +1048,10 @@ export function App() {
       <PipelineGuideDrawer
         open={guideOpen}
         onClose={() => setGuideOpen(false)}
-        onApplyRecoveryPreset={handleApplyRecoveryPreset}
+        onApplyRecoveryPreset={(method) => {
+          commitPendingPixelEdits();
+          handleApplyRecoveryPreset(method);
+        }}
       />
 
       <SketchModal

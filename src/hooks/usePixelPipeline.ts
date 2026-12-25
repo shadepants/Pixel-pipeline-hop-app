@@ -3,12 +3,10 @@ import {
   useEffect,
   useRef,
   useState,
-  type Dispatch,
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
 import {
-  clearAllManualEdits,
   createFrameItemsFromManifestAssets,
   createFrameItemsFromSpriteSet,
 } from '../lib/frameStore.ts';
@@ -87,7 +85,7 @@ function isDebouncedConfigChange(
 
 export interface UsePixelPipelineArgs {
   baseFrames: SpriteFrameItem[];
-  setBaseFrames: Dispatch<SetStateAction<SpriteFrameItem[]>>;
+  onClearManualEdits: () => void;
   rawFramesRef: MutableRefObject<
     Record<string, { base64: string; mimeType: string } | undefined>
   >;
@@ -97,7 +95,7 @@ export interface UsePixelPipelineArgs {
 
 export function usePixelPipeline({
   baseFrames,
-  setBaseFrames,
+  onClearManualEdits,
   rawFramesRef,
   displayActionLabel,
   renderMode,
@@ -279,7 +277,7 @@ export function usePixelPipeline({
     };
   }, [processedFrames, renderMode, pipelineConfig]);
 
-  // Sibling state updates: never call setBaseFrames inside setPipelineConfig's updater
+  // Sibling state updates: never update frames inside setPipelineConfig's updater
   const handleChangePipelineConfig = useCallback(
     (updater: (prev: PixelPipelineConfig) => PixelPipelineConfig) => {
       const prev = pipelineConfigRef.current;
@@ -287,10 +285,10 @@ export function usePixelPipeline({
       pipelineConfigRef.current = next;
       setPipelineConfigState(next);
       if (next.resolution !== prev.resolution) {
-        setBaseFrames((frames) => clearAllManualEdits(frames));
+        onClearManualEdits();
       }
     },
-    [setBaseFrames],
+    [onClearManualEdits],
   );
 
   const handleToggleDebuggerAlphaCleanup = useCallback(

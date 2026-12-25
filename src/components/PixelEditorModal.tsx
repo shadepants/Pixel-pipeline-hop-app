@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useImperativeHandle,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import {
   getActiveFrameLayer,
   getEnabledLoadedFrames,
@@ -8,6 +15,12 @@ import { hexToRgb, rgbToHex } from '../lib/oklab.ts';
 import type { OnionSkinMode, SpriteFrameItem } from '../types.ts';
 
 type EditorTool = 'pencil' | 'eraser' | 'fill' | 'pick';
+
+export interface PixelStudioHandle {
+  /** Saves unsaved strokes to the frame store. Call before leaving the editor. */
+  commitPendingEdits: () => void;
+  hasPendingEdits: () => boolean;
+}
 
 export interface PixelStudioProps {
   frames: readonly SpriteFrameItem[];
@@ -20,6 +33,7 @@ export interface PixelStudioProps {
   onClose?: () => void;
   onSaveFrame: (frameId: string, imageData: ImageData) => void;
   onResetFrame: (frameId: string) => void;
+  studioHandleRef?: { current: PixelStudioHandle | null };
 }
 
 export interface PixelEditorModalProps {
@@ -195,6 +209,7 @@ export function PixelStudioWorkspace({
   onClose,
   onSaveFrame,
   onResetFrame,
+  studioHandleRef,
 }: PixelStudioProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const workingCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -377,6 +392,11 @@ export function PixelStudioWorkspace({
     }
   }, [mirrorX, onionMode, showGrid]);
 
+  // Read through a ref so toggling grid/mirror/onion skin only redraws. As an
+  // effect dependency it would reload the frame and drop unsaved strokes.
+  const redrawCanvasRef = useRef(redrawCanvas);
+  redrawCanvasRef.current = redrawCanvas;
+
   // Decode selected frame + neighboring enabled onion-skin ghosts whenever activeFrame changes
   const activeLayerSig = activeFrame
     ? `${activeFrame.id}|${getActiveFrameLayer(activeFrame, true)?.url ?? ''}`
@@ -414,14 +434,13 @@ export function PixelStudioWorkspace({
     setCanUndo(false);
     setCanRedo(false);
     setDirty(false);
-    redrawCanvas();
+    redrawCanvasRef.current();
   }, [
     pipelineEnabled,
     activeFrame,
     activeLayerSig,
     enabledFrames,
     loadedFrames,
-    redrawCanvas,
   ]);
 
   useEffect(() => {
@@ -564,12 +583,18 @@ export function PixelStudioWorkspace({
     setDirty(false);
   };
 
+  const commitPendingEdits = () => {
+    if (dirty) handleCommit();
+  };
+
+  useImperativeHandle(studioHandleRef, () => ({
+    commitPendingEdits,
+    hasPendingEdits: () => dirty,
+  }));
+
   const handleStepFrame = (delta: -1 | 1) => {
     if (loadedFrames.length <= 1 || !activeFrame) return;
-    if (dirty && workingRef.current) {
-      onSaveFrame(activeFrame.id, cloneImageData(workingRef.current));
-      setDirty(false);
-    }
+    commitPendingEdits();
     const idx = loadedFrames.findIndex((f) => f.id === activeFrame.id);
     const nextIdx =
       (idx + delta + loadedFrames.length) % loadedFrames.length;
@@ -693,10 +718,7 @@ export function PixelStudioWorkspace({
               aria-selected={isCurrent}
               className={`pixel-frame-tab ${isCurrent ? 'is-active' : ''} ${!frame.enabled ? 'is-disabled' : ''}`}
               onClick={() => {
-                if (dirty && workingRef.current) {
-                  onSaveFrame(activeFrame.id, cloneImageData(workingRef.current));
-                  setDirty(false);
-                }
+                commitPendingEdits();
                 setActiveFrameId(frame.id);
               }}
             >
@@ -919,17 +941,24 @@ export function PixelEditorModal({
   onSaveFrame,
   onResetFrame,
 }: PixelEditorModalProps) {
+  const studioHandleRef = useRef<PixelStudioHandle | null>(null);
+
+  const handleClose = useCallback(() => {
+    studioHandleRef.current?.commitPendingEdits();
+    onClose();
+  }, [onClose]);
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
         e.preventDefault();
-        onClose();
+        handleClose();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  }, [open, handleClose]);
 
   if (!open) return null;
 
@@ -939,7 +968,7 @@ export function PixelEditorModal({
       role="dialog"
       aria-modal="true"
       aria-label="1x Pixel Touch-Up Editor"
-      onClick={onClose}
+      onClick={handleClose}
     >
       <div
         className="pixel-editor-modal-inner"
@@ -953,9 +982,10 @@ export function PixelEditorModal({
           pipelineEnabled={pipelineEnabled}
           embedded={false}
           onEnablePipeline={onEnablePipeline}
-          onClose={onClose}
+          onClose={handleClose}
           onSaveFrame={onSaveFrame}
           onResetFrame={onResetFrame}
+          studioHandleRef={studioHandleRef}
         />
       </div>
     </div>
