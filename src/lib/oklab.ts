@@ -190,7 +190,18 @@ export const PALETTE_PRESETS: readonly PalettePreset[] = [
   },
 ];
 
+const SRGB_TO_LINEAR_LUT = new Float64Array(256);
+for (let i = 0; i < 256; i += 1) {
+  const v = i / 255;
+  SRGB_TO_LINEAR_LUT[i] =
+    v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
 function srgbToLinear(c: number): number {
+  const idx = c | 0;
+  if (idx === c && idx >= 0 && idx <= 255) {
+    return SRGB_TO_LINEAR_LUT[idx];
+  }
   const v = c / 255;
   return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
@@ -299,85 +310,109 @@ export function findNearestPaletteEntry(
 ): PaletteEntry {
   let best = palette[0];
   let bestDist = Infinity;
+  const { L, a, b } = lab;
   for (let i = 0; i < palette.length; i += 1) {
-    const d = oklabDistSq(lab, palette[i].oklab);
+    const entry = palette[i];
+    const dL = L - entry.oklab.L;
+    const da = a - entry.oklab.a;
+    const db = b - entry.oklab.b;
+    const d = dL * dL + da * da + db * db;
     if (d < bestDist) {
       bestDist = d;
-      best = palette[i];
+      best = entry;
     }
   }
   return best;
 }
 
-/**
- * Deterministic k-means++ palette extraction in OKLab space across all animation frames
- * so every frame in a sprite set shares one locked palette without frame-to-frame color boiling.
- */
-export function extractSharedOklabPalette(
-  samples: readonly RgbColor[],
+function extractSharedOklabPaletteFromFreqMap(
+  freqMap: Map<number, number>,
   targetColors: number,
 ): PaletteEntry[] {
   const k = Math.max(2, Math.min(64, Math.round(targetColors)));
-  if (samples.length === 0) {
+  if (freqMap.size === 0) {
     return buildPaletteEntries(['#1F2024', '#FAF8F4']);
   }
 
-  // Deduplicate exact RGB colors with frequency weights
-  const freqMap = new Map<number, { rgb: RgbColor; lab: OklabColor; weight: number }>();
-  for (let i = 0; i < samples.length; i += 1) {
-    const s = samples[i];
-    const key = (s.r << 16) | (s.g << 8) | s.b;
-    const existing = freqMap.get(key);
-    if (existing) {
-      existing.weight += 1;
-    } else {
-      freqMap.set(key, {
-        rgb: s,
-        lab: rgbToOklab(s.r, s.g, s.b),
-        weight: 1,
-      });
-    }
-  }
-
-  const points = Array.from(freqMap.values());
-  if (points.length <= k) {
-    return points
-      .sort((a, b) => a.lab.L - b.lab.L)
-      .map((p) => ({
-        ...p.rgb,
-        hex: rgbToHex(p.rgb.r, p.rgb.g, p.rgb.b),
-        oklab: p.lab,
-      }));
+  const entries = Array.from(freqMap.entries());
+  if (entries.length <= k) {
+    const direct: PaletteEntry[] = entries.map(([rgbKey, _w]) => {
+      const r = (rgbKey >> 16) & 255;
+      const g = (rgbKey >> 8) & 255;
+      const b = rgbKey & 255;
+      return {
+        r,
+        g,
+        b,
+        hex: rgbToHex(r, g, b),
+        oklab: rgbToOklab(r, g, b),
+      };
+    });
+    return direct.sort((a, b) => a.oklab.L - b.oklab.L);
   }
 
   // Deterministic furthest-point / weighted-density seeding in OKLab
-  points.sort((a, b) => b.weight - a.weight);
-  const centroids: OklabColor[] = [{ ...points[0].lab }];
+  entries.sort((a, b) => b[1] - a[1]);
+  const n = entries.length;
+  const pL = new Float64Array(n);
+  const pA = new Float64Array(n);
+  const pB = new Float64Array(n);
+  const pW = new Float64Array(n);
+  const pWPow = new Float64Array(n);
 
-  const minDists = new Float64Array(points.length);
+  for (let i = 0; i < n; i += 1) {
+    const rgbKey = entries[i][0];
+    const w = entries[i][1];
+    const lab = rgbToOklab(
+      (rgbKey >> 16) & 255,
+      (rgbKey >> 8) & 255,
+      rgbKey & 255,
+    );
+    pL[i] = lab.L;
+    pA[i] = lab.a;
+    pB[i] = lab.b;
+    pW[i] = w;
+    pWPow[i] = Math.pow(w, 0.35);
+  }
+
+  const cL = new Float64Array(k);
+  const cA = new Float64Array(k);
+  const cB = new Float64Array(k);
+  cL[0] = pL[0];
+  cA[0] = pA[0];
+  cB[0] = pB[0];
+
+  const minDists = new Float64Array(n);
   minDists.fill(Infinity);
 
-  while (centroids.length < k) {
-    const last = centroids[centroids.length - 1];
+  for (let count = 1; count < k; count += 1) {
+    const lastL = cL[count - 1];
+    const lastA = cA[count - 1];
+    const lastB = cB[count - 1];
     let bestIdx = 0;
     let bestScore = -1;
-    for (let i = 0; i < points.length; i += 1) {
-      const d = oklabDistSq(points[i].lab, last);
+    for (let i = 0; i < n; i += 1) {
+      const dL = pL[i] - lastL;
+      const da = pA[i] - lastA;
+      const db = pB[i] - lastB;
+      const d = dL * dL + da * da + db * db;
       if (d < minDists[i]) {
         minDists[i] = d;
       }
       // Favor colors that are perceptually distinct AND meaningfully represented
-      const score = minDists[i] * Math.pow(points[i].weight, 0.35);
+      const score = minDists[i] * pWPow[i];
       if (score > bestScore) {
         bestScore = score;
         bestIdx = i;
       }
     }
-    centroids.push({ ...points[bestIdx].lab });
+    cL[count] = pL[bestIdx];
+    cA[count] = pA[bestIdx];
+    cB[count] = pB[bestIdx];
   }
 
   // Run weighted Lloyd's iterations in OKLab
-  const assignments = new Int32Array(points.length);
+  const assignments = new Int32Array(n);
   const sumL = new Float64Array(k);
   const sumA = new Float64Array(k);
   const sumB = new Float64Array(k);
@@ -390,12 +425,17 @@ export function extractSharedOklabPalette(
     sumB.fill(0);
     sumW.fill(0);
 
-    for (let i = 0; i < points.length; i += 1) {
-      const p = points[i];
+    for (let i = 0; i < n; i += 1) {
+      const L = pL[i];
+      const a = pA[i];
+      const b = pB[i];
       let bestC = 0;
       let bestD = Infinity;
       for (let c = 0; c < k; c += 1) {
-        const d = oklabDistSq(p.lab, centroids[c]);
+        const dL = L - cL[c];
+        const da = a - cA[c];
+        const db = b - cB[c];
+        const d = dL * dL + da * da + db * db;
         if (d < bestD) {
           bestD = d;
           bestC = c;
@@ -405,19 +445,19 @@ export function extractSharedOklabPalette(
         assignments[i] = bestC;
         changed = true;
       }
-      sumL[bestC] += p.lab.L * p.weight;
-      sumA[bestC] += p.lab.a * p.weight;
-      sumB[bestC] += p.lab.b * p.weight;
-      sumW[bestC] += p.weight;
+      const w = pW[i];
+      sumL[bestC] += L * w;
+      sumA[bestC] += a * w;
+      sumB[bestC] += b * w;
+      sumW[bestC] += w;
     }
 
     for (let c = 0; c < k; c += 1) {
-      if (sumW[c] > 0) {
-        centroids[c] = {
-          L: sumL[c] / sumW[c],
-          a: sumA[c] / sumW[c],
-          b: sumB[c] / sumW[c],
-        };
+      const w = sumW[c];
+      if (w > 0) {
+        cL[c] = sumL[c] / w;
+        cA[c] = sumA[c] / w;
+        cB[c] = sumB[c] / w;
       }
     }
     if (!changed) break;
@@ -427,11 +467,53 @@ export function extractSharedOklabPalette(
   const hexes: string[] = [];
   for (let c = 0; c < k; c += 1) {
     if (sumW[c] <= 0) continue;
-    const rgb = oklabToRgb(centroids[c].L, centroids[c].a, centroids[c].b);
+    const rgb = oklabToRgb(cL[c], cA[c], cB[c]);
     hexes.push(rgbToHex(rgb.r, rgb.g, rgb.b));
   }
 
   return buildPaletteEntries(hexes).sort((a, b) => a.oklab.L - b.oklab.L);
+}
+
+/**
+ * Deterministic k-means++ palette extraction in OKLab space across all animation frames
+ * so every frame in a sprite set shares one locked palette without frame-to-frame color boiling.
+ */
+export function extractSharedOklabPalette(
+  samples: readonly RgbColor[],
+  targetColors: number,
+): PaletteEntry[] {
+  if (samples.length === 0) {
+    return buildPaletteEntries(['#1F2024', '#FAF8F4']);
+  }
+
+  const freqMap = new Map<number, number>();
+  for (let i = 0; i < samples.length; i += 1) {
+    const s = samples[i];
+    const key = (s.r << 16) | (s.g << 8) | s.b;
+    freqMap.set(key, (freqMap.get(key) ?? 0) + 1);
+  }
+  return extractSharedOklabPaletteFromFreqMap(freqMap, targetColors);
+}
+
+/**
+ * Zero-object-allocation variant of extractSharedOklabPalette that reads opaque RGBA pixels
+ * directly from ImageData buffers.
+ */
+export function extractSharedOklabPaletteFromBuffers(
+  buffers: readonly ImageData[],
+  targetColors: number,
+): PaletteEntry[] {
+  const freqMap = new Map<number, number>();
+  for (let bIdx = 0; bIdx < buffers.length; bIdx += 1) {
+    const data = buffers[bIdx].data;
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] > 0) {
+        const key = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+        freqMap.set(key, (freqMap.get(key) ?? 0) + 1);
+      }
+    }
+  }
+  return extractSharedOklabPaletteFromFreqMap(freqMap, targetColors);
 }
 
 export interface ParsedPaletteResult {

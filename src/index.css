@@ -833,10 +833,25 @@ img {
   gap: 10px;
 }
 
+.cta-action-row {
+  display: flex;
+  align-items: stretch;
+  gap: 8px;
+}
+
 .btn-generate {
+  flex: 1 1 auto;
+  min-width: 0;
   width: 100%;
   height: 44px;
   font-size: 14.5px;
+}
+
+.btn-cancel-gen {
+  flex: 0 0 auto;
+  height: 44px;
+  padding: 0 14px;
+  font-size: 13.5px;
 }
 
 .spinner {

@@ -11,6 +11,7 @@ import {
   isAllowedOriginString,
   parseTrustProxyHops,
   resolveRuntimeMode,
+  shouldMountViteDevMiddleware,
 } from '../server/security.ts';
 import {
   MAX_UPSTREAM_ATTEMPTS,
@@ -123,6 +124,47 @@ describe('Fix batch A: runtime + trust proxy units', () => {
     assert.equal(
       resolveRuntimeMode({ K_SERVICE: 'svc', VITE_DEV: 'true', NODE_ENV: 'development' }),
       'production',
+    );
+  });
+
+  test('shouldMountViteDevMiddleware allows local dev and AI Studio ais-dev containers only', () => {
+    assert.equal(shouldMountViteDevMiddleware({}), false);
+    assert.equal(
+      shouldMountViteDevMiddleware({ VITE_DEV: 'true', NODE_ENV: 'development' }),
+      true,
+    );
+    assert.equal(
+      shouldMountViteDevMiddleware({
+        K_SERVICE: 'ais-dev-abc123',
+        APP_URL: 'https://ais-dev-abc123-398209984749.us-east1.run.app',
+        VITE_DEV: 'true',
+        NODE_ENV: 'development',
+      }),
+      true,
+    );
+    // Production / shared preview never mount Vite even if dev flags are present.
+    assert.equal(
+      shouldMountViteDevMiddleware({
+        K_SERVICE: 'ais-pre-abc123',
+        VITE_DEV: 'true',
+        NODE_ENV: 'development',
+      }),
+      false,
+    );
+    assert.equal(
+      shouldMountViteDevMiddleware({
+        K_SERVICE: 'sprite-hop-prod',
+        VITE_DEV: 'true',
+        NODE_ENV: 'development',
+      }),
+      false,
+    );
+    assert.equal(
+      shouldMountViteDevMiddleware({
+        K_SERVICE: 'ais-dev-abc123',
+        NODE_ENV: 'production',
+      }),
+      false,
     );
   });
 

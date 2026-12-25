@@ -80,7 +80,8 @@ export class TestStageEngine {
   private checkerPattern: CanvasPattern | null = null;
 
   private sprites: SpriteSet = {};
-  private frames: readonly SpriteFrameItem[] = [];
+  private resolvedPlayback: ReturnType<typeof resolveStagePlaybackFrames> =
+    resolveStagePlaybackFrames([]);
   private fps = DEFAULT_FPS;
   private pivotNormalize = true;
   private view: GameView = 'platformer';
@@ -91,7 +92,13 @@ export class TestStageEngine {
   private lightScreenX = 0.35;
   private lightScreenY = 0.28;
   private relitCanvas: HTMLCanvasElement | null = null;
-  private lastRelitSig = '';
+  private lastRelitAlbedo: HTMLImageElement | null = null;
+  private lastRelitNormal: HTMLImageElement | null = null;
+  private lastRelitLxQ = Number.NaN;
+  private lastRelitLyQ = Number.NaN;
+  private lastRelitInvertY = false;
+  private studioBackdropGrad: CanvasGradient | null = null;
+  private darkBackdropGrad: CanvasGradient | null = null;
 
   private rafId: number | null = null;
   private resizeObserver: ResizeObserver | null = null;
@@ -205,14 +212,21 @@ export class TestStageEngine {
   }
 
   setFrames(frames: readonly SpriteFrameItem[]): void {
-    const hadAny = resolveStagePlaybackFrames(this.frames).enabled.length > 0;
-    this.frames = frames;
-    const nowAny = resolveStagePlaybackFrames(frames).enabled.length > 0;
+    const hadAny = this.resolvedPlayback.enabled.length > 0;
+    this.resolvedPlayback = resolveStagePlaybackFrames(frames);
+    const nowAny = this.resolvedPlayback.enabled.length > 0;
     if (!hadAny && nowAny) {
       this.scaleY = 0.92;
       this.scaleYVel = 2.6;
     }
-    this.lastRelitSig = '';
+    this.invalidateRelitCache();
+  }
+
+  private invalidateRelitCache(): void {
+    this.lastRelitAlbedo = null;
+    this.lastRelitNormal = null;
+    this.lastRelitLxQ = Number.NaN;
+    this.lastRelitLyQ = Number.NaN;
   }
 
   setFps(fps: number): void {
@@ -243,13 +257,13 @@ export class TestStageEngine {
 
   setRenderMode(mode: StageRenderMode): void {
     this.renderMode = mode;
-    this.lastRelitSig = '';
+    this.invalidateRelitCache();
   }
 
   setNormalInvertY(invert: boolean): void {
     if (this.normalInvertY !== invert) {
       this.normalInvertY = invert;
-      this.lastRelitSig = '';
+      this.invalidateRelitCache();
     }
   }
 
@@ -285,7 +299,7 @@ export class TestStageEngine {
   }
 
   triggerJump(): void {
-    const resolved = resolveStagePlaybackFrames(this.frames);
+    const resolved = this.resolvedPlayback;
     if (!resolved.hasJumpArc) {
       this.triggerAction();
       return;
@@ -300,7 +314,7 @@ export class TestStageEngine {
   }
 
   triggerHurt(): void {
-    const resolved = resolveStagePlaybackFrames(this.frames);
+    const resolved = this.resolvedPlayback;
     if (!resolved.hasHurtFrame) return;
     this.previewHold = null;
     this.actionActive = true;
@@ -312,7 +326,7 @@ export class TestStageEngine {
   }
 
   triggerVictory(): void {
-    const resolved = resolveStagePlaybackFrames(this.frames);
+    const resolved = this.resolvedPlayback;
     if (!resolved.hasVictoryFrame) return;
     this.previewHold = null;
     this.actionActive = true;
@@ -345,7 +359,7 @@ export class TestStageEngine {
   }
 
   previewFrame(frame: string): void {
-    const resolved = resolveStagePlaybackFrames(this.frames);
+    const resolved = this.resolvedPlayback;
     if (frame === 'jump' && !resolved.hasJumpArc) {
       this.triggerAction();
       return;
@@ -480,6 +494,8 @@ export class TestStageEngine {
       this.dpr = dpr;
       this.canvas.width = Math.round(w * dpr);
       this.canvas.height = Math.round(h * dpr);
+      this.studioBackdropGrad = null;
+      this.darkBackdropGrad = null;
     }
   }
 
@@ -520,7 +536,7 @@ export class TestStageEngine {
       }
       e.preventDefault();
       if (!e.repeat) {
-        const resolved = resolveStagePlaybackFrames(this.frames);
+        const resolved = this.resolvedPlayback;
         if (resolved.hasJumpArc) {
           this.triggerJump();
         } else {
@@ -536,7 +552,7 @@ export class TestStageEngine {
       return;
     }
     if (!e.repeat && code === 'KeyH') {
-      const resolved = resolveStagePlaybackFrames(this.frames);
+      const resolved = this.resolvedPlayback;
       if (resolved.hasHurtFrame) {
         e.preventDefault();
         this.triggerHurt();
@@ -544,7 +560,7 @@ export class TestStageEngine {
       return;
     }
     if (!e.repeat && code === 'KeyV') {
-      const resolved = resolveStagePlaybackFrames(this.frames);
+      const resolved = this.resolvedPlayback;
       if (resolved.hasVictoryFrame) {
         e.preventDefault();
         this.triggerVictory();
@@ -747,7 +763,7 @@ export class TestStageEngine {
 
     let moving = false;
 
-    const resolvedForStep = resolveStagePlaybackFrames(this.frames);
+    const resolvedForStep = this.resolvedPlayback;
     const sprinting = this.isSprinting(resolvedForStep.hasRunFrames);
     const speedMultiplier = sprinting ? 1.52 : 1;
 
@@ -966,18 +982,21 @@ export class TestStageEngine {
     if (this.backdrop === 'dark') {
       ctx.fillStyle = '#1C1E24';
       ctx.fillRect(0, 0, w, h);
-      // Whisper-subtle matte studio overhead falloff
-      const grad = ctx.createRadialGradient(
-        w * 0.5,
-        h * 0.36,
-        12,
-        w * 0.5,
-        h * 0.48,
-        Math.max(w, h) * 0.62,
-      );
-      grad.addColorStop(0, 'rgba(255, 253, 249, 0.035)');
-      grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
-      ctx.fillStyle = grad;
+      // Whisper-subtle matte studio overhead falloff (cached per canvas size)
+      if (!this.darkBackdropGrad) {
+        const grad = ctx.createRadialGradient(
+          w * 0.5,
+          h * 0.36,
+          12,
+          w * 0.5,
+          h * 0.48,
+          Math.max(w, h) * 0.62,
+        );
+        grad.addColorStop(0, 'rgba(255, 253, 249, 0.035)');
+        grad.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        this.darkBackdropGrad = grad;
+      }
+      ctx.fillStyle = this.darkBackdropGrad;
       ctx.fillRect(0, 0, w, h);
       return;
     }
@@ -985,17 +1004,20 @@ export class TestStageEngine {
     // Default: crisp warm studio paper (#FAF8F4)
     ctx.fillStyle = '#FAF8F4';
     ctx.fillRect(0, 0, w, h);
-    const grad = ctx.createRadialGradient(
-      w * 0.5,
-      h * 0.35,
-      10,
-      w * 0.5,
-      h * 0.5,
-      Math.max(w, h) * 0.65,
-    );
-    grad.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
-    grad.addColorStop(1, 'rgba(235, 229, 217, 0.14)');
-    ctx.fillStyle = grad;
+    if (!this.studioBackdropGrad) {
+      const grad = ctx.createRadialGradient(
+        w * 0.5,
+        h * 0.35,
+        10,
+        w * 0.5,
+        h * 0.5,
+        Math.max(w, h) * 0.65,
+      );
+      grad.addColorStop(0, 'rgba(255, 255, 255, 0.55)');
+      grad.addColorStop(1, 'rgba(235, 229, 217, 0.14)');
+      this.studioBackdropGrad = grad;
+    }
+    ctx.fillStyle = this.studioBackdropGrad;
     ctx.fillRect(0, 0, w, h);
   }
 
@@ -1194,7 +1216,7 @@ export class TestStageEngine {
   }
 
   private renderSprite(ctx: CanvasRenderingContext2D, m: FloorMetrics): void {
-    const resolved = resolveStagePlaybackFrames(this.frames);
+    const resolved = this.resolvedPlayback;
     const isMovingNow = Math.hypot(this.vx, this.vy) > 0.04;
     const sprinting = this.isSprinting(resolved.hasRunFrames);
     const activeItem = this.resolveCurrentItem(resolved, isMovingNow, sprinting);
@@ -1208,13 +1230,9 @@ export class TestStageEngine {
       : undefined;
 
     const img = activeLayer?.image ?? legacyAsset?.image;
-    const assetUrl = activeLayer?.url ?? legacyAsset?.url ?? '';
     const normalImage = activeItem
       ? activeItem.normal?.image ?? null
       : legacyAsset?.normalImage ?? null;
-    const normalUrl = activeItem
-      ? activeItem.normal?.url ?? ''
-      : legacyAsset?.normalUrl ?? '';
     const alphaMaskImage = activeItem
       ? activeItem.alpha?.image ?? null
       : legacyAsset?.alphaMaskImage ?? null;
@@ -1312,8 +1330,15 @@ export class TestStageEngine {
       const lx = ((lxPx - foot.x) / Math.max(80, spriteSize)) * this.facing;
       const ly = -((lyPx - spriteCenterY) / Math.max(80, spriteSize));
       const lz = 0.85;
-      const sig = `${assetUrl}|${normalUrl}|${lx.toFixed(2)}|${ly.toFixed(2)}|${this.normalInvertY}`;
-      if (sig !== this.lastRelitSig) {
+      const lxQ = Math.round(lx * 100);
+      const lyQ = Math.round(ly * 100);
+      if (
+        img !== this.lastRelitAlbedo ||
+        normalImage !== this.lastRelitNormal ||
+        lxQ !== this.lastRelitLxQ ||
+        lyQ !== this.lastRelitLyQ ||
+        this.normalInvertY !== this.lastRelitInvertY
+      ) {
         renderRelitFrameToCanvas(
           img,
           normalImage,
@@ -1321,7 +1346,11 @@ export class TestStageEngine {
           { x: lx, y: ly, z: lz },
           this.normalInvertY,
         );
-        this.lastRelitSig = sig;
+        this.lastRelitAlbedo = img;
+        this.lastRelitNormal = normalImage;
+        this.lastRelitLxQ = lxQ;
+        this.lastRelitLyQ = lyQ;
+        this.lastRelitInvertY = this.normalInvertY;
       }
       drawSource = this.relitCanvas;
     }

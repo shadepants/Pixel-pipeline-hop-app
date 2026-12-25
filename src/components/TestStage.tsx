@@ -1,4 +1,4 @@
-import { useEffect, useImperativeHandle, useRef, useState } from 'react';
+import { useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import {
   getEnabledLoadedFrames,
   resolveStagePlaybackFrames,
@@ -88,8 +88,11 @@ export function TestStage({
   const [autoWalk, setAutoWalk] = useState(false);
   const [sprintOn, setSprintOn] = useState(false);
 
-  const enabledLoaded = getEnabledLoadedFrames(frames);
-  const stageCapabilities = resolveStagePlaybackFrames(frames);
+  const enabledLoaded = useMemo(() => getEnabledLoadedFrames(frames), [frames]);
+  const stageCapabilities = useMemo(
+    () => resolveStagePlaybackFrames(frames),
+    [frames],
+  );
   const hasAnySprite = enabledLoaded.length > 0 || Boolean(sprites.idle?.url);
   const hasNormals =
     enabledLoaded.some((f) => Boolean(f.normal?.url)) ||
@@ -215,7 +218,10 @@ export function TestStage({
   };
 
   const isDark = backdrop === 'dark';
-  const actionMotion = classifyActionMotion(actionLabel);
+  const actionMotion = useMemo(
+    () => classifyActionMotion(actionLabel),
+    [actionLabel],
+  );
 
   return (
     <section

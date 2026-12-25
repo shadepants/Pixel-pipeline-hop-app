@@ -70,11 +70,28 @@ const ONION_OPTIONS: readonly { id: OnionSkinMode; label: string }[] = [
   { id: 'prev-next', label: 'Prev + Next' },
 ];
 
+function createCheckerPattern(
+  ctx: CanvasRenderingContext2D,
+): CanvasPattern | null {
+  const tile = document.createElement('canvas');
+  tile.width = 32;
+  tile.height = 32;
+  const tileCtx = tile.getContext('2d', { colorSpace: 'srgb' });
+  if (!tileCtx) return null;
+  tileCtx.fillStyle = '#F8F6F1';
+  tileCtx.fillRect(0, 0, 32, 32);
+  tileCtx.fillStyle = '#E6E2D8';
+  tileCtx.fillRect(16, 0, 16, 16);
+  tileCtx.fillRect(0, 16, 16, 16);
+  return ctx.createPattern(tile, 'repeat');
+}
+
 function drawBackdrop(
   ctx: CanvasRenderingContext2D,
   w: number,
   h: number,
   backdrop: StageBackdrop,
+  checkerPattern: CanvasPattern | null,
 ): void {
   if (backdrop === 'dark') {
     ctx.fillStyle = '#1C1E24';
@@ -82,14 +99,8 @@ function drawBackdrop(
     return;
   }
   if (backdrop === 'checker') {
-    const step = 16;
-    for (let y = 0; y < h; y += step) {
-      for (let x = 0; x < w; x += step) {
-        const alt = ((Math.floor(x / step) + Math.floor(y / step)) & 1) === 0;
-        ctx.fillStyle = alt ? '#F8F6F1' : '#E6E2D8';
-        ctx.fillRect(x, y, step, step);
-      }
-    }
+    ctx.fillStyle = checkerPattern ?? '#F8F6F1';
+    ctx.fillRect(0, 0, w, h);
     return;
   }
   ctx.fillStyle = '#FAF8F4';
@@ -182,6 +193,8 @@ export function FrameDebugger({
 }: FrameDebuggerProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const tintCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const checkerPatternRef = useRef<CanvasPattern | null>(null);
+  const cursorRef = useRef(0);
 
   const [isPlaying, setIsPlaying] = useState(true);
   const [activeTag, setActiveTag] = useState<string>('all');
@@ -276,6 +289,12 @@ export function FrameDebugger({
   const clampedFps = clampFps(fps);
   const durationMs = fpsToDurationMs(clampedFps);
 
+  useEffect(() => {
+    if (activeSeqIdx >= 0) {
+      cursorRef.current = activeSeqIdx;
+    }
+  }, [activeSeqIdx]);
+
   // Playback loop driven by shared live FPS (4–24) across active tag sequence or all enabled frames
   useEffect(() => {
     if (!isPlaying || playbackSequence.length <= 1 || pendingCellRegen) return;
@@ -291,14 +310,13 @@ export function FrameDebugger({
       if (elapsed >= stepMs) {
         const steps = Math.floor(elapsed / stepMs);
         elapsed -= steps * stepMs;
-        setPlaybackCursor((prevCursor) => {
-          const nextIdx = (prevCursor + steps) % playbackSequence.length;
-          const nextFrame = playbackSequence[nextIdx];
-          if (nextFrame) {
-            setSelectedFrameId(nextFrame.id);
-          }
-          return nextIdx;
-        });
+        const nextIdx = (cursorRef.current + steps) % playbackSequence.length;
+        cursorRef.current = nextIdx;
+        setPlaybackCursor(nextIdx);
+        const nextFrame = playbackSequence[nextIdx];
+        if (nextFrame) {
+          setSelectedFrameId(nextFrame.id);
+        }
       }
       rafId = window.requestAnimationFrame(tick);
     };
@@ -365,7 +383,10 @@ export function FrameDebugger({
 
     ctx.save();
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    drawBackdrop(ctx, cssW, cssH, backdrop);
+    if (backdrop === 'checker' && !checkerPatternRef.current) {
+      checkerPatternRef.current = createCheckerPattern(ctx);
+    }
+    drawBackdrop(ctx, cssW, cssH, backdrop, checkerPatternRef.current);
 
     const isDark = backdrop === 'dark';
 

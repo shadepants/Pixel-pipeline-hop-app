@@ -8,3 +8,5 @@ build/
 *.log
 .ais-applet.json
 .ais-sync.json
+debug.keystore
+debug.keystore.base64

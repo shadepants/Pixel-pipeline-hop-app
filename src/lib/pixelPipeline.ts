@@ -21,14 +21,14 @@ import {
 import { generatePixelNormalMap } from './normalMap.ts';
 import {
   buildPaletteEntries,
-  extractSharedOklabPalette,
+  extractSharedOklabPaletteFromBuffers,
   findNearestPaletteEntry,
   getPresetColors,
   hexToRgb,
   rgbToHex,
   rgbToOklab,
+  type OklabColor,
   type PaletteEntry,
-  type RgbColor,
 } from './oklab.ts';
 import { loadImageElement } from './spritePacker.ts';
 
@@ -120,12 +120,29 @@ const normalCache = new Map<
   { url: string; image: HTMLImageElement; imageData: ImageData }
 >();
 
+function fingerprintString(value: string): string {
+  // Dual 32-bit FNV-1a hash + length keeps cache keys compact (~24 chars)
+  // instead of retaining 50-150KB base64 data URLs inside Map keys.
+  let h1 = 0x811c9dc5;
+  let h2 = 0x9e3779b9;
+  for (let i = 0; i < value.length; i += 1) {
+    const c = value.charCodeAt(i);
+    h1 = Math.imul(h1 ^ c, 0x01000193);
+    h2 = Math.imul(h2 ^ ((c + i) & 0xffff), 0x85ebca6b);
+  }
+  return `${value.length.toString(36)}:${(h1 >>> 0).toString(36)}:${(h2 >>> 0).toString(36)}`;
+}
+
+function rgbIntToHex(rgb: number): string {
+  return rgbToHex((rgb >> 16) & 255, (rgb >> 8) & 255, rgb & 255);
+}
+
 function makeNormalCacheKey(
   frameKey: string,
   sourceUrl: string,
   config: PixelPipelineConfig,
 ): string {
-  return `${frameKey}|${sourceUrl}|${config.normalBevel.toFixed(3)}|${config.normalDetail.toFixed(3)}|${config.normalInvertY ? '1' : '0'}`;
+  return `${frameKey}|${fingerprintString(sourceUrl)}|${config.normalBevel.toFixed(3)}|${config.normalDetail.toFixed(3)}|${config.normalInvertY ? '1' : '0'}`;
 }
 
 async function getOrComputeNormalAsset(
@@ -137,6 +154,9 @@ async function getOrComputeNormalAsset(
   const cacheKey = makeNormalCacheKey(frameKey, sourceUrl, config);
   const cached = normalCache.get(cacheKey);
   if (cached) {
+    // Refresh LRU recency on cache hit
+    normalCache.delete(cacheKey);
+    normalCache.set(cacheKey, cached);
     return cached;
   }
   const normData = generatePixelNormalMap(imgData, {
@@ -262,35 +282,43 @@ function applyOutlineExpansionPrepass(src: ImageData, radius: number): ImageData
   const out = new Uint8ClampedArray(data);
   const r = Math.max(1, Math.min(3, radius));
 
+  // Precompute luminance once in O(W*H) instead of recomputing up to (2r+1)^2 times per pixel.
+  const pixelCount = width * height;
+  const lum = new Float64Array(pixelCount);
+  for (let p = 0; p < pixelCount; p += 1) {
+    const idx = p * 4;
+    if (data[idx + 3] >= 24) {
+      lum[p] = 0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
+    }
+  }
+
   for (let y = 0; y < height; y += 1) {
+    const yStart = y - r < 0 ? 0 : y - r;
+    const yEnd = y + r >= height ? height - 1 : y + r;
+    const rowBase = y * width;
+
     for (let x = 0; x < width; x += 1) {
-      const idx = (y * width + x) * 4;
+      const p = rowBase + x;
+      const idx = p * 4;
       if (data[idx + 3] < 24) continue;
 
-      let minLum =
-        0.299 * data[idx] + 0.587 * data[idx + 1] + 0.114 * data[idx + 2];
-      let bestR = data[idx];
-      let bestG = data[idx + 1];
-      let bestB = data[idx + 2];
+      let minLum = lum[p];
+      let bestOff = idx;
       let maxLum = minLum;
 
-      for (let dy = -r; dy <= r; dy += 1) {
-        const ny = y + dy;
-        if (ny < 0 || ny >= height) continue;
-        for (let dx = -r; dx <= r; dx += 1) {
-          const nx = x + dx;
-          if (nx < 0 || nx >= width) continue;
-          const nIdx = (ny * width + nx) * 4;
+      const xStart = x - r < 0 ? 0 : x - r;
+      const xEnd = x + r >= width ? width - 1 : x + r;
+
+      for (let ny = yStart; ny <= yEnd; ny += 1) {
+        const nRowBase = ny * width;
+        for (let nx = xStart; nx <= xEnd; nx += 1) {
+          const np = nRowBase + nx;
+          const nIdx = np * 4;
           if (data[nIdx + 3] < 96) continue;
-          const l =
-            0.299 * data[nIdx] +
-            0.587 * data[nIdx + 1] +
-            0.114 * data[nIdx + 2];
+          const l = lum[np];
           if (l < minLum) {
             minLum = l;
-            bestR = data[nIdx];
-            bestG = data[nIdx + 1];
-            bestB = data[nIdx + 2];
+            bestOff = nIdx;
           }
           if (l > maxLum) maxLum = l;
         }
@@ -298,9 +326,9 @@ function applyOutlineExpansionPrepass(src: ImageData, radius: number): ImageData
 
       // Only expand dark ink pixels where strong local contrast exists (avoids muddying flat areas)
       if (maxLum - minLum > 58) {
-        out[idx] = bestR;
-        out[idx + 1] = bestG;
-        out[idx + 2] = bestB;
+        out[idx] = data[bestOff];
+        out[idx + 1] = data[bestOff + 1];
+        out[idx + 2] = data[bestOff + 2];
       }
     }
   }
@@ -335,6 +363,44 @@ export function recoverPixelGridFrame(
   const cellW = srcW / targetSize;
   const cellH = srcH / targetSize;
 
+  if (method === 'nearest-snap') {
+    for (let ty = 0; ty < targetSize; ty += 1) {
+      const cy = Math.min(srcH - 1, Math.floor((ty + 0.5) * cellH));
+      const srcRowOff = cy * srcW * 4;
+      const dstRowOff = ty * targetSize * 4;
+      for (let tx = 0; tx < targetSize; tx += 1) {
+        const cx = Math.min(srcW - 1, Math.floor((tx + 0.5) * cellW));
+        const off = srcRowOff + cx * 4;
+        const outOff = dstRowOff + tx * 4;
+        out[outOff] = data[off];
+        out[outOff + 1] = data[off + 1];
+        out[outOff + 2] = data[off + 2];
+        out[outOff + 3] = data[off + 3];
+      }
+    }
+    return createPixelBuffer(out, targetSize, targetSize);
+  }
+
+  const minOpaqueAlpha = Math.min(alphaThreshold, 64);
+  const maxCellPixels = (Math.ceil(cellW) + 2) * (Math.ceil(cellH) + 2);
+  const cellR = new Uint8Array(maxCellPixels);
+  const cellG = new Uint8Array(maxCellPixels);
+  const cellB = new Uint8Array(maxCellPixels);
+  const cellLum = new Float64Array(maxCellPixels);
+
+  // Reusable scratch buffers eliminate per-cell Array/Map allocations across all frames.
+  const isVote = method === 'structure-vote';
+  const bucketStamp = isVote ? new Int32Array(4096) : null;
+  const bucketCount = isVote ? new Int32Array(4096) : null;
+  const bucketR = isVote ? new Int32Array(4096) : null;
+  const bucketG = isVote ? new Int32Array(4096) : null;
+  const bucketB = isVote ? new Int32Array(4096) : null;
+  const bucketLum = isVote ? new Float64Array(4096) : null;
+  const touchedBuckets = isVote ? new Int32Array(maxCellPixels) : null;
+  const cellOrder = isVote ? null : new Int32Array(maxCellPixels);
+  const sortIdxBuf: number[] = [];
+  let stamp = 0;
+
   for (let ty = 0; ty < targetSize; ty += 1) {
     const y0 = Math.floor(ty * cellH);
     const y1 = Math.max(y0 + 1, Math.min(srcH, Math.ceil((ty + 1) * cellH)));
@@ -344,22 +410,10 @@ export function recoverPixelGridFrame(
       const x1 = Math.max(x0 + 1, Math.min(srcW, Math.ceil((tx + 1) * cellW)));
       const outOff = (ty * targetSize + tx) * 4;
 
-      if (method === 'nearest-snap') {
-        const cx = Math.min(srcW - 1, Math.floor((tx + 0.5) * cellW));
-        const cy = Math.min(srcH - 1, Math.floor((ty + 0.5) * cellH));
-        const off = (cy * srcW + cx) * 4;
-        out[outOff] = data[off];
-        out[outOff + 1] = data[off + 1];
-        out[outOff + 2] = data[off + 2];
-        out[outOff + 3] = data[off + 3];
-        continue;
-      }
-
       // Collect cell pixel stats
       let totalCount = 0;
       let alphaSum = 0;
       let opaqueCount = 0;
-      const opaquePixels: Array<{ r: number; g: number; b: number; lum: number }> = [];
 
       for (let sy = y0; sy < y1; sy += 1) {
         const rowOff = sy * srcW * 4;
@@ -368,17 +422,15 @@ export function recoverPixelGridFrame(
           const a = data[off + 3];
           totalCount += 1;
           alphaSum += a;
-          if (a >= Math.min(alphaThreshold, 64)) {
-            opaqueCount += 1;
+          if (a >= minOpaqueAlpha) {
             const r = data[off];
             const g = data[off + 1];
             const b = data[off + 2];
-            opaquePixels.push({
-              r,
-              g,
-              b,
-              lum: 0.299 * r + 0.587 * g + 0.114 * b,
-            });
+            cellR[opaqueCount] = r;
+            cellG[opaqueCount] = g;
+            cellB[opaqueCount] = b;
+            cellLum[opaqueCount] = 0.299 * r + 0.587 * g + 0.114 * b;
+            opaqueCount += 1;
           }
         }
       }
@@ -389,73 +441,104 @@ export function recoverPixelGridFrame(
         continue;
       }
 
-      if (method === 'structure-vote') {
+      if (isVote) {
         // Quantized bucket voting (Retro-Diffusion / @xprite inspired):
         // preserves crisp dominant color AND rare 1px high-contrast highlights/eyes.
-        const buckets = new Map<
-          number,
-          { count: number; rSum: number; gSum: number; bSum: number; lumSum: number }
-        >();
+        stamp += 1;
+        let touchedCount = 0;
 
-        for (let i = 0; i < opaquePixels.length; i += 1) {
-          const p = opaquePixels[i];
-          const bKey =
-            ((p.r >> 4) << 8) | ((p.g >> 4) << 4) | (p.b >> 4);
-          const b = buckets.get(bKey);
-          if (b) {
-            b.count += 1;
-            b.rSum += p.r;
-            b.gSum += p.g;
-            b.bSum += p.b;
-            b.lumSum += p.lum;
+        for (let i = 0; i < opaqueCount; i += 1) {
+          const r = cellR[i];
+          const g = cellG[i];
+          const b = cellB[i];
+          const lum = cellLum[i];
+          const bKey = ((r >> 4) << 8) | ((g >> 4) << 4) | (b >> 4);
+          if (bucketStamp![bKey] === stamp) {
+            bucketCount![bKey] += 1;
+            bucketR![bKey] += r;
+            bucketG![bKey] += g;
+            bucketB![bKey] += b;
+            bucketLum![bKey] += lum;
           } else {
-            buckets.set(bKey, {
-              count: 1,
-              rSum: p.r,
-              gSum: p.g,
-              bSum: p.b,
-              lumSum: p.lum,
-            });
+            bucketStamp![bKey] = stamp;
+            bucketCount![bKey] = 1;
+            bucketR![bKey] = r;
+            bucketG![bKey] = g;
+            bucketB![bKey] = b;
+            bucketLum![bKey] = lum;
+            touchedBuckets![touchedCount] = bKey;
+            touchedCount += 1;
           }
         }
 
-        let bestBucket = buckets.values().next().value!;
-        let brightestHighlight: typeof bestBucket | null = null;
-        for (const bucket of buckets.values()) {
-          if (bucket.count > bestBucket.count) {
-            bestBucket = bucket;
+        let bestKey = touchedBuckets![0];
+        let bestCount = bucketCount![bestKey];
+        let brightestKey = -1;
+        let brightestAvgLum = -1;
+        const minHighlightCount = Math.max(1, opaqueCount * 0.14);
+
+        for (let i = 0; i < touchedCount; i += 1) {
+          const bKey = touchedBuckets![i];
+          const count = bucketCount![bKey];
+          if (count > bestCount) {
+            bestCount = count;
+            bestKey = bKey;
           }
-          const avgLum = bucket.lumSum / bucket.count;
+          const avgLum = bucketLum![bKey] / count;
           if (
             avgLum > 228 &&
-            bucket.count >= Math.max(1, opaquePixels.length * 0.14) &&
-            (!brightestHighlight ||
-              avgLum > brightestHighlight.lumSum / brightestHighlight.count)
+            count >= minHighlightCount &&
+            (brightestKey === -1 || avgLum > brightestAvgLum)
           ) {
-            brightestHighlight = bucket;
+            brightestKey = bKey;
+            brightestAvgLum = avgLum;
           }
         }
 
         // Preserve tiny specular eye glints / highlights when surrounded by dark colors
-        const chosen =
-          brightestHighlight &&
-          bestBucket.lumSum / bestBucket.count < 110 &&
-          brightestHighlight.count >= Math.max(1, opaquePixels.length * 0.16)
-            ? brightestHighlight
-            : bestBucket;
+        const chosenKey =
+          brightestKey !== -1 &&
+          bucketLum![bestKey] / bestCount < 110 &&
+          bucketCount![brightestKey] >= Math.max(1, opaqueCount * 0.16)
+            ? brightestKey
+            : bestKey;
 
-        out[outOff] = Math.round(chosen.rSum / chosen.count);
-        out[outOff + 1] = Math.round(chosen.gSum / chosen.count);
-        out[outOff + 2] = Math.round(chosen.bSum / chosen.count);
+        const chosenCount = bucketCount![chosenKey];
+        out[outOff] = Math.round(bucketR![chosenKey] / chosenCount);
+        out[outOff + 1] = Math.round(bucketG![chosenKey] / chosenCount);
+        out[outOff + 2] = Math.round(bucketB![chosenKey] / chosenCount);
         out[outOff + 3] = avgAlpha;
       } else {
         // shared-mesh (PPA) & outline-expand (PixelOE):
         // Medoid-by-luminance sampling avoids muddy gray blending at color boundaries.
-        opaquePixels.sort((a, b) => a.lum - b.lum);
-        const median = opaquePixels[Math.floor(opaquePixels.length * 0.5)];
-        out[outOff] = median.r;
-        out[outOff + 1] = median.g;
-        out[outOff + 2] = median.b;
+        let medIdx: number;
+        const targetRank = Math.floor(opaqueCount * 0.5);
+        if (opaqueCount <= 24) {
+          for (let i = 0; i < opaqueCount; i += 1) {
+            cellOrder![i] = i;
+          }
+          for (let i = 1; i < opaqueCount; i += 1) {
+            const keyIdx = cellOrder![i];
+            const keyLum = cellLum[keyIdx];
+            let j = i - 1;
+            while (j >= 0 && cellLum[cellOrder![j]] > keyLum) {
+              cellOrder![j + 1] = cellOrder![j];
+              j -= 1;
+            }
+            cellOrder![j + 1] = keyIdx;
+          }
+          medIdx = cellOrder![targetRank];
+        } else {
+          sortIdxBuf.length = opaqueCount;
+          for (let i = 0; i < opaqueCount; i += 1) {
+            sortIdxBuf[i] = i;
+          }
+          sortIdxBuf.sort((a, b) => cellLum[a] - cellLum[b]);
+          medIdx = sortIdxBuf[targetRank];
+        }
+        out[outOff] = cellR[medIdx];
+        out[outOff + 1] = cellG[medIdx];
+        out[outOff + 2] = cellB[medIdx];
         out[outOff + 3] = avgAlpha;
       }
     }
@@ -523,21 +606,63 @@ export function applyOklabPaletteLock(
   const out = new Uint8ClampedArray(data);
   const strength = Math.max(0, Math.min(1, ditherStrength)) * 0.085;
 
+  if (ditherMode === 'none' || strength === 0) {
+    const cache = new Map<number, PaletteEntry>();
+    for (let i = 0; i < data.length; i += 4) {
+      if (data[i + 3] === 0) continue;
+      const r = data[i];
+      const g = data[i + 1];
+      const b = data[i + 2];
+      const rgbKey = (r << 16) | (g << 8) | b;
+      let nearest = cache.get(rgbKey);
+      if (!nearest) {
+        nearest = findNearestPaletteEntry(rgbToOklab(r, g, b), palette);
+        cache.set(rgbKey, nearest);
+      }
+      out[i] = nearest.r;
+      out[i + 1] = nearest.g;
+      out[i + 2] = nearest.b;
+    }
+    return createPixelBuffer(out, width, height);
+  }
+
+  const isBayer2 = ditherMode === 'bayer2';
+  const labCache = new Map<number, OklabColor>();
+  const slotCache = new Map<number, PaletteEntry>();
+  const scratchLab: OklabColor = { L: 0, a: 0, b: 0 };
+
   for (let y = 0; y < height; y += 1) {
+    const rowOff = y * width * 4;
+    const bayerRow2 = isBayer2 ? BAYER_2X2[y & 1] : null;
+    const bayerRow4 = isBayer2 ? null : BAYER_4X4[y & 3];
     for (let x = 0; x < width; x += 1) {
-      const off = (y * width + x) * 4;
+      const off = rowOff + x * 4;
       if (data[off + 3] === 0) continue;
 
-      const lab = rgbToOklab(data[off], data[off + 1], data[off + 2]);
-      if (ditherMode === 'bayer2') {
-        const b = BAYER_2X2[y & 1][x & 1] / 4 - 0.375;
-        lab.L = Math.max(0, Math.min(1, lab.L + b * strength));
-      } else if (ditherMode === 'bayer4') {
-        const b = BAYER_4X4[y & 3][x & 3] / 16 - 0.46875;
-        lab.L = Math.max(0, Math.min(1, lab.L + b * strength));
+      const r = data[off];
+      const g = data[off + 1];
+      const b = data[off + 2];
+      const rgbKey = (r << 16) | (g << 8) | b;
+      const bayerVal = isBayer2 ? bayerRow2![x & 1] : bayerRow4![x & 3];
+      const cacheKey = rgbKey * 16 + bayerVal;
+
+      let nearest = slotCache.get(cacheKey);
+      if (!nearest) {
+        let baseLab = labCache.get(rgbKey);
+        if (!baseLab) {
+          baseLab = rgbToOklab(r, g, b);
+          labCache.set(rgbKey, baseLab);
+        }
+        const delta = isBayer2
+          ? (bayerVal / 4 - 0.375) * strength
+          : (bayerVal / 16 - 0.46875) * strength;
+        scratchLab.L = Math.max(0, Math.min(1, baseLab.L + delta));
+        scratchLab.a = baseLab.a;
+        scratchLab.b = baseLab.b;
+        nearest = findNearestPaletteEntry(scratchLab, palette);
+        slotCache.set(cacheKey, nearest);
       }
 
-      const nearest = findNearestPaletteEntry(lab, palette);
       out[off] = nearest.r;
       out[off + 1] = nearest.g;
       out[off + 2] = nearest.b;
@@ -559,6 +684,18 @@ export function applyPixelOutline(
   const { width, height, data } = src;
   const out = new Uint8ClampedArray(data);
 
+  // Hoist constant dark ink lookup once instead of recomputing OKLab distance per border pixel.
+  const inkRgb =
+    mode === 'ink'
+      ? palette.length > 0
+        ? findNearestPaletteEntry(rgbToOklab(24, 24, 30), palette)
+        : { r: 28, g: 29, b: 34 }
+      : null;
+  const tintCache =
+    mode !== 'ink' && palette.length > 0
+      ? new Map<number, PaletteEntry>()
+      : null;
+
   for (let y = 0; y < height; y += 1) {
     for (let x = 0; x < width; x += 1) {
       const off = (y * width + x) * 4;
@@ -574,31 +711,23 @@ export function applyPixelOutline(
 
       if (nOff === -1) continue;
 
-      if (mode === 'ink') {
-        if (palette.length > 0) {
-          const darkest = findNearestPaletteEntry(
-            rgbToOklab(24, 24, 30),
-            palette,
-          );
-          out[off] = darkest.r;
-          out[off + 1] = darkest.g;
-          out[off + 2] = darkest.b;
-        } else {
-          out[off] = 28;
-          out[off + 1] = 29;
-          out[off + 2] = 34;
-        }
+      if (inkRgb) {
+        out[off] = inkRgb.r;
+        out[off + 1] = inkRgb.g;
+        out[off + 2] = inkRgb.b;
         out[off + 3] = 255;
       } else {
         // Tinted dark neighbor color (classic 16-bit sel-out outline)
         const tr = Math.round(data[nOff] * 0.34);
         const tg = Math.round(data[nOff + 1] * 0.34);
         const tb = Math.round(data[nOff + 2] * 0.4);
-        if (palette.length > 0) {
-          const snapped = findNearestPaletteEntry(
-            rgbToOklab(tr, tg, tb),
-            palette,
-          );
+        if (tintCache) {
+          const tintKey = (tr << 16) | (tg << 8) | tb;
+          let snapped = tintCache.get(tintKey);
+          if (!snapped) {
+            snapped = findNearestPaletteEntry(rgbToOklab(tr, tg, tb), palette);
+            tintCache.set(tintKey, snapped);
+          }
           out[off] = snapped.r;
           out[off + 1] = snapped.g;
           out[off + 2] = snapped.b;
@@ -661,9 +790,6 @@ export function measureImageDataBounds(img: ImageData): AlphaBounds {
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
         if (y > maxY) maxY = y;
-        if (x < minX) minX = x;
-        if (x > maxX) maxX = x;
-        if (y < minY) minY = y;
       }
     }
   }
@@ -830,7 +956,7 @@ export function evaluateFrameEntriesQa(
     };
   }
 
-  const colorCounts = new Map<string, number>();
+  const colorCounts = new Map<number, number>();
   let fringePixels = 0;
   let totalVisible = 0;
   let totalBorderPixels = 0;
@@ -891,8 +1017,8 @@ export function evaluateFrameEntriesQa(
         if (x < minX) minX = x;
         if (x > maxX) maxX = x;
         if (y < minY) minY = y;
-        const hex = rgbToHex(data[off], data[off + 1], data[off + 2]);
-        colorCounts.set(hex, (colorCounts.get(hex) ?? 0) + 1);
+        const rgbKey = (data[off] << 16) | (data[off + 1] << 8) | data[off + 2];
+        colorCounts.set(rgbKey, (colorCounts.get(rgbKey) ?? 0) + 1);
       }
     }
 
@@ -946,7 +1072,7 @@ export function evaluateFrameEntriesQa(
   const activePalette = Array.from(colorCounts.entries())
     .sort((a, b) => b[1] - a[1])
     .slice(0, 64)
-    .map(([hex]) => hex);
+    .map(([rgbInt]) => rgbIntToHex(rgbInt));
 
   const failedConditions: string[] = [];
   const warnings: string[] = [];
@@ -957,7 +1083,8 @@ export function evaluateFrameEntriesQa(
         `Missing frame(s) — enabled slot(s) with no image, exported blank: ${missingFrames.join(', ')}.`,
       );
     }
-    const blankFrames = emptyFrames.filter((k) => !missingFrames.includes(k));
+    const missingSet = new Set(missingFrames);
+    const blankFrames = emptyFrames.filter((k) => !missingSet.has(k));
     if (blankFrames.length === entries.length) {
       failedConditions.push('All frames are empty (0 opaque pixels).');
     } else if (blankFrames.length > 0) {
@@ -987,11 +1114,15 @@ export function evaluateFrameEntriesQa(
     const paletteColors = options?.paletteColors;
     if (paletteColors && paletteColors.length > 0) {
       const allowed = new Set(
-        paletteColors.map((hex) => hex.trim().toLowerCase()),
+        paletteColors.map((hex) => hex.trim().toUpperCase()),
       );
-      const offPalette = Array.from(colorCounts.keys()).filter(
-        (hex) => !allowed.has(hex.trim().toLowerCase()),
-      );
+      const offPalette: string[] = [];
+      for (const rgbInt of colorCounts.keys()) {
+        const hex = rgbIntToHex(rgbInt);
+        if (!allowed.has(hex)) {
+          offPalette.push(hex);
+        }
+      }
       if (offPalette.length > 0) {
         failedConditions.push(
           `${offPalette.length} color(s) not in the locked palette (e.g. ${offPalette.slice(0, 4).join(', ')}) — manual edits bypassing the palette lock.`,
@@ -1222,21 +1353,8 @@ export function processFrameItemsBuffers(
 
   let lockedPalette: PaletteEntry[] = [];
   if (config.paletteId === 'auto') {
-    const allOpaqueSamples: RgbColor[] = [];
-    for (const item of paletteSourceItems) {
-      const img = snappedById.get(item.id)!;
-      for (let i = 0; i < img.data.length; i += 4) {
-        if (img.data[i + 3] > 0) {
-          allOpaqueSamples.push({
-            r: img.data[i],
-            g: img.data[i + 1],
-            b: img.data[i + 2],
-          });
-        }
-      }
-    }
-    lockedPalette = extractSharedOklabPalette(
-      allOpaqueSamples,
+    lockedPalette = extractSharedOklabPaletteFromBuffers(
+      paletteSourceItems.map((item) => snappedById.get(item.id)!),
       config.autoColorCount,
     );
   } else if (config.paletteId !== 'none') {
@@ -1452,19 +1570,23 @@ export function processSingleCellWithLockedPalette(options: {
     );
   } else if (config.paletteId === 'auto') {
     // Derive locked palette from untouched processed frames if caller didn't pass activePalette
-    const hexSet = new Set<string>();
+    const rgbSet = new Set<number>();
     for (const item of existingItems) {
       if (item.id === targetId) continue;
       const buf = item.processed?.imageData;
       if (!buf) continue;
       for (let i = 0; i < buf.data.length; i += 4) {
         if (buf.data[i + 3] > 0) {
-          hexSet.add(rgbToHex(buf.data[i], buf.data[i + 1], buf.data[i + 2]));
+          rgbSet.add(
+            (buf.data[i] << 16) | (buf.data[i + 1] << 8) | buf.data[i + 2],
+          );
         }
       }
     }
-    if (hexSet.size > 0) {
-      paletteEntries = buildPaletteEntries(Array.from(hexSet));
+    if (rgbSet.size > 0) {
+      paletteEntries = buildPaletteEntries(
+        Array.from(rgbSet, (rgbInt) => rgbIntToHex(rgbInt)),
+      );
     }
   }
 

@@ -18,9 +18,24 @@ function gstaticHtmlPlugin(): Plugin {
   };
 }
 
+function resolveViteAllowedHosts(): string[] {
+  const hosts: string[] = [];
+  const appUrl = process.env.APP_URL?.trim();
+  if (appUrl) {
+    try {
+      const { hostname } = new URL(appUrl);
+      if (hostname) hosts.push(hostname);
+    } catch {
+      // Ignore malformed APP_URL values
+    }
+  }
+  return hosts;
+}
+
 export default defineConfig({
   plugins: [react(), gstaticHtmlPlugin()],
   server: {
+    allowedHosts: resolveViteAllowedHosts(),
     hmr: process.env.DISABLE_HMR !== 'true',
     watch: process.env.DISABLE_HMR === 'true' ? null : {},
   },

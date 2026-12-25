@@ -429,25 +429,45 @@ function poseToInternalFrame(pose: ApiPose): SpriteFrameKey {
   return pose === 'action' ? 'jump' : pose;
 }
 
-export async function handleGenerateFrame(
-  req: Request,
-  res: Response,
-  fetchImpl: typeof fetch = globalThis.fetch,
-): Promise<void> {
+interface ParsedGenerateFrameRequest {
+  mode: ApiGenerationMode;
+  mimeType: string;
+  view: GameView;
+  pose: ApiPose;
+  gridSize: GridSize;
+  cellIndex?: number;
+  isExtendedChainingFrame: boolean;
+  actionLabel?: string;
+  imageData: string;
+  sheetImageData?: string;
+  sheetMimeType?: string;
+}
+
+type ParseRequestResult =
+  | { ok: true; value: ParsedGenerateFrameRequest }
+  | { ok: false; status: number; error: string };
+
+function parseGenerateFrameRequest(body: unknown): ParseRequestResult {
   const raw =
-    req.body && typeof req.body === 'object' && !Array.isArray(req.body)
-      ? (req.body as Record<string, unknown>)
+    body && typeof body === 'object' && !Array.isArray(body)
+      ? (body as Record<string, unknown>)
       : null;
 
   if (!raw) {
-    res.status(400).json({ error: 'Request body must be a JSON object.' });
-    return;
+    return {
+      ok: false,
+      status: 400,
+      error: 'Request body must be a JSON object.',
+    };
   }
 
   for (const key of Object.keys(raw)) {
     if (!ALLOWED_REQUEST_FIELDS.has(key)) {
-      res.status(400).json({ error: `Unexpected field "${key}".` });
-      return;
+      return {
+        ok: false,
+        status: 400,
+        error: `Unexpected field "${key}".`,
+      };
     }
   }
 
@@ -456,33 +476,39 @@ export async function handleGenerateFrame(
     typeof rawMode !== 'string' ||
     !ALLOWED_MODES.has(rawMode as ApiGenerationMode)
   ) {
-    res.status(400).json({
+    return {
+      ok: false,
+      status: 400,
       error: 'Invalid mode. Allowed values: frame, sheet, cell.',
-    });
-    return;
+    };
   }
   const mode = rawMode as ApiGenerationMode;
 
   if (typeof raw.mimeType !== 'string' || !raw.mimeType.trim()) {
-    res.status(400).json({ error: 'Missing or invalid image MIME type.' });
-    return;
+    return {
+      ok: false,
+      status: 400,
+      error: 'Missing or invalid image MIME type.',
+    };
   }
   const mimeType = raw.mimeType.trim().toLowerCase();
   if (!ALLOWED_MIME_TYPES.has(mimeType)) {
-    res.status(415).json({
+    return {
+      ok: false,
+      status: 415,
       error: 'Unsupported image MIME type. Use PNG, JPEG, or WebP.',
-    });
-    return;
+    };
   }
 
   if (
     typeof raw.view !== 'string' ||
     !ALLOWED_VIEWS.has(raw.view as GameView)
   ) {
-    res.status(400).json({
+    return {
+      ok: false,
+      status: 400,
       error: 'Invalid view. Allowed values: platformer, isometric, top-down.',
-    });
-    return;
+    };
   }
   const view = raw.view as GameView;
 
@@ -496,10 +522,11 @@ export async function handleGenerateFrame(
       raw.sheetImageData !== undefined ||
       raw.sheetMimeType !== undefined
     ) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: 'Unexpected sheet image fields for single-frame mode.',
-      });
-      return;
+      };
     }
 
     if (raw.gridSize !== undefined) {
@@ -509,11 +536,12 @@ export async function handleGenerateFrame(
         !Number.isInteger(raw.gridSize) ||
         (raw.gridSize !== 3 && raw.gridSize !== 4)
       ) {
-        res.status(400).json({
+        return {
+          ok: false,
+          status: 400,
           error:
             'Invalid gridSize for grid chaining frame mode. Allowed values: 3, 4.',
-        });
-        return;
+        };
       }
       gridSize = raw.gridSize;
       const maxIndex = gridSize * gridSize - 1;
@@ -523,28 +551,31 @@ export async function handleGenerateFrame(
         raw.cellIndex < MIN_CELL_INDEX ||
         raw.cellIndex > maxIndex
       ) {
-        res.status(400).json({
+        return {
+          ok: false,
+          status: 400,
           error: `Invalid cellIndex for ${gridSize}x${gridSize} frame mode. Must be an integer from ${MIN_CELL_INDEX} to ${maxIndex}.`,
-        });
-        return;
+        };
       }
       cellIndex = raw.cellIndex;
       isExtendedChainingFrame = true;
     } else {
       if (raw.cellIndex !== undefined) {
-        res.status(400).json({
+        return {
+          ok: false,
+          status: 400,
           error: 'Unexpected cellIndex for legacy single-frame mode.',
-        });
-        return;
+        };
       }
       if (
         typeof raw.pose !== 'string' ||
         !ALLOWED_POSES.has(raw.pose as ApiPose)
       ) {
-        res.status(400).json({
+        return {
+          ok: false,
+          status: 400,
           error: 'Invalid pose. Allowed values: idle, walk1, walk2, action.',
-        });
-        return;
+        };
       }
       pose = raw.pose as ApiPose;
     }
@@ -555,29 +586,32 @@ export async function handleGenerateFrame(
       raw.sheetMimeType !== undefined ||
       raw.pose !== undefined
     ) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: 'Unexpected cell or pose fields for sheet mode.',
-      });
-      return;
+      };
     }
     if (
       typeof raw.gridSize !== 'number' ||
       !Number.isInteger(raw.gridSize) ||
       !ALLOWED_GRID_SIZES.has(raw.gridSize as GridSize)
     ) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: 'Invalid gridSize. Allowed values: 2, 3, 4.',
-      });
-      return;
+      };
     }
     gridSize = raw.gridSize as GridSize;
   } else {
     // mode === 'cell'
     if (raw.pose !== undefined) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: 'Unexpected pose field for cell regeneration mode.',
-      });
-      return;
+      };
     }
     if (raw.gridSize !== undefined) {
       if (
@@ -585,10 +619,11 @@ export async function handleGenerateFrame(
         !Number.isInteger(raw.gridSize) ||
         !ALLOWED_GRID_SIZES.has(raw.gridSize as GridSize)
       ) {
-        res.status(400).json({
+        return {
+          ok: false,
+          status: 400,
           error: 'Invalid gridSize. Allowed values: 2, 3, 4.',
-        });
-        return;
+        };
       }
       gridSize = raw.gridSize as GridSize;
     }
@@ -599,10 +634,11 @@ export async function handleGenerateFrame(
       raw.cellIndex < MIN_CELL_INDEX ||
       raw.cellIndex > maxIndex
     ) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: `Invalid cellIndex for ${gridSize}x${gridSize} grid. Must be an integer from ${MIN_CELL_INDEX} to ${maxIndex}.`,
-      });
-      return;
+      };
     }
     cellIndex = raw.cellIndex;
   }
@@ -613,30 +649,36 @@ export async function handleGenerateFrame(
       typeof raw.actionLabel !== 'string' ||
       raw.actionLabel.length > MAX_ACTION_LENGTH
     ) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: `Invalid actionLabel. Must be a string of at most ${MAX_ACTION_LENGTH} characters.`,
-      });
-      return;
+      };
     }
     actionLabel = sanitizeActionLabel(stripControlCharacters(raw.actionLabel));
   }
 
   const decoded = decodeStrictBase64(raw.imageData);
   if (!decoded) {
-    res.status(400).json({ error: 'Invalid base64 imageData payload.' });
-    return;
+    return {
+      ok: false,
+      status: 400,
+      error: 'Invalid base64 imageData payload.',
+    };
   }
   if (decoded.byteLength > MAX_DECODED_IMAGE_BYTES) {
-    res.status(413).json({
+    return {
+      ok: false,
+      status: 413,
       error: 'The reference image is too large. Keep uploads under 6 MB.',
-    });
-    return;
+    };
   }
   if (!matchesImageMagicBytes(decoded, mimeType)) {
-    res.status(400).json({
+    return {
+      ok: false,
+      status: 400,
       error: 'Image bytes do not match the declared MIME type.',
-    });
-    return;
+    };
   }
   const imageData = raw.imageData as string;
 
@@ -644,43 +686,376 @@ export async function handleGenerateFrame(
   let sheetMimeType: string | undefined;
   if (mode === 'cell') {
     if (typeof raw.sheetMimeType !== 'string' || !raw.sheetMimeType.trim()) {
-      res.status(400).json({
-        error: 'Missing or invalid sheetMimeType for dual-reference cell regeneration.',
-      });
-      return;
+      return {
+        ok: false,
+        status: 400,
+        error:
+          'Missing or invalid sheetMimeType for dual-reference cell regeneration.',
+      };
     }
     const normalizedSheetMime = raw.sheetMimeType.trim().toLowerCase();
     if (!ALLOWED_MIME_TYPES.has(normalizedSheetMime)) {
-      res.status(415).json({
+      return {
+        ok: false,
+        status: 415,
         error: 'Unsupported sheet image MIME type. Use PNG, JPEG, or WebP.',
-      });
-      return;
+      };
     }
     const decodedSheet = decodeStrictBase64(raw.sheetImageData);
     if (!decodedSheet) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: 'Invalid base64 sheetImageData payload.',
-      });
-      return;
+      };
     }
     if (
       decodedSheet.byteLength > MAX_DECODED_IMAGE_BYTES ||
       decoded.byteLength + decodedSheet.byteLength > MAX_DECODED_IMAGE_BYTES
     ) {
-      res.status(413).json({
+      return {
+        ok: false,
+        status: 413,
         error: 'Combined reference images exceed the 6 MB upload limit.',
-      });
-      return;
+      };
     }
     if (!matchesImageMagicBytes(decodedSheet, normalizedSheetMime)) {
-      res.status(400).json({
+      return {
+        ok: false,
+        status: 400,
         error: 'Sheet image bytes do not match the declared sheetMimeType.',
-      });
-      return;
+      };
     }
     sheetImageData = raw.sheetImageData as string;
     sheetMimeType = normalizedSheetMime;
   }
+
+  return {
+    ok: true,
+    value: {
+      mode,
+      mimeType,
+      view,
+      pose,
+      gridSize,
+      cellIndex,
+      isExtendedChainingFrame,
+      actionLabel,
+      imageData,
+      sheetImageData,
+      sheetMimeType,
+    },
+  };
+}
+
+interface GenerationPlan {
+  model: string;
+  thinkingLevel: 'minimal' | 'medium';
+  prompt: string;
+}
+
+function resolveGenerationPlan(
+  parsed: ParsedGenerateFrameRequest,
+): GenerationPlan {
+  const model = resolveAllowedModel(IMAGE_MODEL, ALLOWED_MODELS, IMAGE_MODEL);
+  const thinkingLevel: 'minimal' | 'medium' =
+    parsed.mode === 'sheet'
+      ? 'medium'
+      : parsed.mode === 'cell'
+        ? 'medium'
+        : parsed.isExtendedChainingFrame
+          ? parsed.cellIndex === 0
+            ? 'medium'
+            : 'minimal'
+          : parsed.pose === 'idle'
+            ? 'medium'
+            : 'minimal';
+  assertValidThinkingLevel(thinkingLevel);
+
+  const prompt =
+    parsed.mode === 'sheet'
+      ? buildSheetGridPrompt(parsed.view, parsed.gridSize, parsed.actionLabel)
+      : parsed.mode === 'cell'
+        ? buildCellRegenPromptForGrid(
+            parsed.view,
+            parsed.gridSize,
+            parsed.cellIndex ?? 0,
+            parsed.actionLabel,
+          )
+        : parsed.isExtendedChainingFrame &&
+            (parsed.gridSize === 3 || parsed.gridSize === 4)
+          ? buildGridFramePrompt(
+              parsed.view,
+              parsed.gridSize,
+              parsed.cellIndex ?? 0,
+              parsed.actionLabel,
+            )
+          : buildSpritePrompt(
+              parsed.view,
+              poseToInternalFrame(parsed.pose),
+              parsed.actionLabel,
+            );
+
+  return { model, thinkingLevel, prompt };
+}
+
+interface UpstreamCallContext {
+  parsed: ParsedGenerateFrameRequest;
+  plan: GenerationPlan;
+  apiKey: string;
+  fetchImpl: typeof fetch;
+  signal: AbortSignal;
+  deadlineAt: number;
+  state: { attempts: number };
+}
+
+type InteractionsOutcome =
+  | { kind: 'success'; image: ExtractedImage }
+  | { kind: 'rate_limited'; retryAfter: string | null }
+  | { kind: 'failed'; status: number; shouldTryFallback: boolean };
+
+function remainingAttemptTimeoutMs(deadlineAt: number): number {
+  return Math.max(1, Math.min(UPSTREAM_TIMEOUT_MS, deadlineAt - Date.now()));
+}
+
+async function callInteractionsUpstream(
+  ctx: UpstreamCallContext,
+): Promise<InteractionsOutcome> {
+  const { parsed, plan, apiKey, fetchImpl, signal, deadlineAt, state } = ctx;
+
+  const interactionsInput: Array<Record<string, unknown>> = [
+    {
+      type: 'image',
+      data: parsed.imageData,
+      mime_type: parsed.mimeType,
+    },
+  ];
+  if (parsed.sheetImageData && parsed.sheetMimeType) {
+    interactionsInput.push({
+      type: 'image',
+      data: parsed.sheetImageData,
+      mime_type: parsed.sheetMimeType,
+    });
+  }
+  interactionsInput.push({
+    type: 'text',
+    text: plan.prompt,
+  });
+
+  const interactionsBody = JSON.stringify({
+    model: plan.model,
+    input: interactionsInput,
+    response_format: {
+      type: 'image',
+      background: 'transparent',
+      mime_type: 'image/png',
+      aspect_ratio: '1:1',
+      image_size: '1K',
+    },
+    generation_config: {
+      thinking_level: plan.thinkingLevel,
+    },
+  });
+
+  let lastStatus = 500;
+  let shouldTryFallback = false;
+
+  for (
+    let attempt = 0;
+    attempt < MAX_INTERACTIONS_ATTEMPTS &&
+    state.attempts < MAX_UPSTREAM_ATTEMPTS;
+    attempt += 1
+  ) {
+    if (Date.now() >= deadlineAt) break;
+    state.attempts += 1;
+
+    const response = await fetchImpl(INTERACTIONS_ENDPOINT, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'x-goog-api-key': apiKey,
+      },
+      body: interactionsBody,
+      redirect: 'error',
+      signal: AbortSignal.any([
+        signal,
+        AbortSignal.timeout(remainingAttemptTimeoutMs(deadlineAt)),
+      ]),
+    });
+
+    lastStatus = response.status;
+    const retryAfter = response.headers.get('retry-after');
+
+    if (response.ok) {
+      let payload: unknown = await readUpstreamJson(response);
+      const extracted = validatedExtractedImage(
+        extractImageFromInteractionsPayload(payload),
+      );
+      // Drop large upstream signatures/thoughts immediately before responding.
+      payload = null;
+      if (extracted) {
+        return { kind: 'success', image: extracted };
+      }
+      lastStatus = 422;
+      break;
+    }
+
+    await response.body?.cancel();
+
+    if (lastStatus === 429) {
+      return { kind: 'rate_limited', retryAfter };
+    }
+
+    if (!RETRYABLE_UPSTREAM_STATUSES.has(lastStatus)) {
+      break;
+    }
+
+    shouldTryFallback = true;
+    if (attempt < MAX_INTERACTIONS_ATTEMPTS - 1) {
+      const baseDelay = 750 * Math.pow(2, attempt);
+      const jitter = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) break;
+      await sleepWithAbort(Math.min(jitter, remaining), signal);
+    }
+  }
+
+  return { kind: 'failed', status: lastStatus, shouldTryFallback };
+}
+
+type FallbackOutcome =
+  | { kind: 'success'; image: ExtractedImage }
+  | { kind: 'rate_limited'; retryAfter: string | null }
+  | { kind: 'failed'; status: number };
+
+async function callGenerateContentFallback(
+  ctx: UpstreamCallContext,
+): Promise<FallbackOutcome> {
+  const { parsed, plan, apiKey, fetchImpl, signal, deadlineAt, state } = ctx;
+
+  const fallbackParts: Array<Record<string, unknown>> = [
+    {
+      inlineData: {
+        mimeType: parsed.mimeType,
+        data: parsed.imageData,
+      },
+    },
+  ];
+  if (parsed.sheetImageData && parsed.sheetMimeType) {
+    fallbackParts.push({
+      inlineData: {
+        mimeType: parsed.sheetMimeType,
+        data: parsed.sheetImageData,
+      },
+    });
+  }
+  fallbackParts.push({
+    text: plan.prompt,
+  });
+
+  const fallbackBody = JSON.stringify({
+    contents: [
+      {
+        role: 'user',
+        parts: fallbackParts,
+      },
+    ],
+    generationConfig: {
+      responseModalities: ['IMAGE'],
+      imageConfig: {
+        aspectRatio: '1:1',
+        imageSize: '1K',
+        background: 'TRANSPARENT',
+      },
+      thinkingConfig: {
+        thinkingLevel: plan.thinkingLevel.toUpperCase(),
+      },
+    },
+  });
+
+  state.attempts += 1;
+  const fallbackRes = await fetchImpl(generateContentEndpoint(plan.model), {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      'x-goog-api-key': apiKey,
+    },
+    body: fallbackBody,
+    redirect: 'error',
+    signal: AbortSignal.any([
+      signal,
+      AbortSignal.timeout(remainingAttemptTimeoutMs(deadlineAt)),
+    ]),
+  });
+
+  const status = fallbackRes.status;
+  const retryAfter = fallbackRes.headers.get('retry-after');
+
+  if (fallbackRes.ok) {
+    let payload: unknown = await readUpstreamJson(fallbackRes);
+    const extracted = validatedExtractedImage(
+      extractImageFromGenerateContentPayload(payload),
+    );
+    // Drop large upstream thoughtSignature blobs immediately.
+    payload = null;
+    if (extracted) {
+      return { kind: 'success', image: extracted };
+    }
+    return { kind: 'failed', status: 422 };
+  }
+
+  await fallbackRes.body?.cancel();
+  if (status === 429) {
+    return { kind: 'rate_limited', retryAfter };
+  }
+  return { kind: 'failed', status };
+}
+
+function sendRateLimitedResponse(
+  res: Response,
+  retryAfter: string | null,
+  attempts: number,
+): void {
+  res.setHeader('Retry-After', sanitizeRetryAfter(retryAfter));
+  res.status(429).json({
+    error: 'Rate or quota limit reached. Wait a moment and try again.',
+    attempts,
+  });
+}
+
+function sendMappedUpstreamError(
+  res: Response,
+  lastStatus: number,
+  attempts: number,
+): void {
+  const mappedStatus = safeErrorStatus(lastStatus);
+  const messages: Record<number, string> = {
+    400: 'The generation request was rejected. Try another character or action.',
+    401: 'The server API key is unauthorized or lacks access to Nano Banana 3.',
+    404: 'Nano Banana 3 is unavailable for this API key.',
+    422: 'Nano Banana 3 returned no transparent PNG image. Try another character or action.',
+  };
+  const retryable = mappedStatus === 500;
+  res.status(mappedStatus).json({
+    error:
+      messages[mappedStatus] ||
+      'Could not generate sprite frame. Try again in a moment.',
+    attempts,
+    ...(retryable ? { retryable: true } : {}),
+  });
+}
+
+export async function handleGenerateFrame(
+  req: Request,
+  res: Response,
+  fetchImpl: typeof fetch = globalThis.fetch,
+): Promise<void> {
+  const parsedResult = parseGenerateFrameRequest(req.body);
+  if (!parsedResult.ok) {
+    res.status(parsedResult.status).json({ error: parsedResult.error });
+    return;
+  }
+  const parsed = parsedResult.value;
 
   const apiKey = getGeminiApiKey();
   if (!apiKey) {
@@ -690,29 +1065,7 @@ export async function handleGenerateFrame(
     return;
   }
 
-  const model = resolveAllowedModel(IMAGE_MODEL, ALLOWED_MODELS, IMAGE_MODEL);
-  const thinkingLevel =
-    mode === 'sheet'
-      ? 'medium'
-      : mode === 'cell'
-        ? 'medium'
-        : isExtendedChainingFrame
-          ? cellIndex === 0
-            ? 'medium'
-            : 'minimal'
-          : pose === 'idle'
-            ? 'medium'
-            : 'minimal';
-  assertValidThinkingLevel(thinkingLevel);
-
-  const prompt =
-    mode === 'sheet'
-      ? buildSheetGridPrompt(view, gridSize, actionLabel)
-      : mode === 'cell'
-        ? buildCellRegenPromptForGrid(view, gridSize, cellIndex ?? 0, actionLabel)
-        : isExtendedChainingFrame && (gridSize === 3 || gridSize === 4)
-          ? buildGridFramePrompt(view, gridSize, cellIndex ?? 0, actionLabel)
-          : buildSpritePrompt(view, poseToInternalFrame(pose), actionLabel);
+  const plan = resolveGenerationPlan(parsed);
 
   const requestAbort = new AbortController();
   const onClose = () => {
@@ -722,225 +1075,58 @@ export async function handleGenerateFrame(
   };
   res.on('close', onClose);
 
-  let attempts = 0;
+  const state = { attempts: 0 };
   const deadlineAt = Date.now() + UPSTREAM_TOTAL_DEADLINE_MS;
-  const attemptTimeoutMs = () =>
-    Math.max(1, Math.min(UPSTREAM_TIMEOUT_MS, deadlineAt - Date.now()));
+  const ctx: UpstreamCallContext = {
+    parsed,
+    plan,
+    apiKey,
+    fetchImpl,
+    signal: requestAbort.signal,
+    deadlineAt,
+    state,
+  };
 
   try {
-    let lastStatus = 500;
-    let lastRetryAfter: string | null = null;
-    let shouldTryFallback = false;
-
-    const interactionsInput: Array<Record<string, unknown>> = [
-      {
-        type: 'image',
-        data: imageData,
-        mime_type: mimeType,
-      },
-    ];
-    if (sheetImageData && sheetMimeType) {
-      interactionsInput.push({
-        type: 'image',
-        data: sheetImageData,
-        mime_type: sheetMimeType,
+    const primary = await callInteractionsUpstream(ctx);
+    if (primary.kind === 'success') {
+      res.status(200).json({
+        mimeType: primary.image.mimeType,
+        data: primary.image.data,
+        model: plan.model,
+        attempts: state.attempts,
       });
+      return;
     }
-    interactionsInput.push({
-      type: 'text',
-      text: prompt,
-    });
+    if (primary.kind === 'rate_limited') {
+      sendRateLimitedResponse(res, primary.retryAfter, state.attempts);
+      return;
+    }
 
-    const interactionsBody = JSON.stringify({
-      model,
-      input: interactionsInput,
-      response_format: {
-        type: 'image',
-        background: 'transparent',
-        mime_type: 'image/png',
-        aspect_ratio: '1:1',
-        image_size: '1K',
-      },
-      generation_config: {
-        thinking_level: thinkingLevel,
-      },
-    });
-
-    for (
-      let attempt = 0;
-      attempt < MAX_INTERACTIONS_ATTEMPTS && attempts < MAX_UPSTREAM_ATTEMPTS;
-      attempt += 1
+    let lastStatus = primary.status;
+    if (
+      primary.shouldTryFallback &&
+      state.attempts < MAX_UPSTREAM_ATTEMPTS &&
+      Date.now() < deadlineAt
     ) {
-      if (Date.now() >= deadlineAt) break;
-      attempts += 1;
-      const response = await fetchImpl(INTERACTIONS_ENDPOINT, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: interactionsBody,
-        redirect: 'error',
-        signal: AbortSignal.any([
-          requestAbort.signal,
-          AbortSignal.timeout(attemptTimeoutMs()),
-        ]),
-      });
-
-      lastStatus = response.status;
-      lastRetryAfter = response.headers.get('retry-after');
-
-      if (response.ok) {
-        let payload: unknown = await readUpstreamJson(response);
-        const extracted = validatedExtractedImage(
-          extractImageFromInteractionsPayload(payload),
-        );
-        // Drop large upstream signatures/thoughts immediately before responding.
-        payload = null;
-        if (extracted) {
-          res.status(200).json({
-            mimeType: extracted.mimeType,
-            data: extracted.data,
-            model,
-            attempts,
-          });
-          return;
-        }
-        lastStatus = 422;
-        break;
-      }
-
-      await response.body?.cancel();
-
-      if (lastStatus === 429) {
-        res.setHeader('Retry-After', sanitizeRetryAfter(lastRetryAfter));
-        res.status(429).json({
-          error:
-            'Rate or quota limit reached. Wait a moment and try again.',
-          attempts,
+      const fallback = await callGenerateContentFallback(ctx);
+      if (fallback.kind === 'success') {
+        res.status(200).json({
+          mimeType: fallback.image.mimeType,
+          data: fallback.image.data,
+          model: plan.model,
+          attempts: state.attempts,
         });
         return;
       }
-
-      if (!RETRYABLE_UPSTREAM_STATUSES.has(lastStatus)) {
-        break;
+      if (fallback.kind === 'rate_limited') {
+        sendRateLimitedResponse(res, fallback.retryAfter, state.attempts);
+        return;
       }
-
-      shouldTryFallback = true;
-      if (attempt < MAX_INTERACTIONS_ATTEMPTS - 1) {
-        const baseDelay = 750 * Math.pow(2, attempt);
-        const jitter = Math.round(baseDelay * (0.75 + Math.random() * 0.5));
-        const remaining = deadlineAt - Date.now();
-        if (remaining <= 0) break;
-        await sleepWithAbort(Math.min(jitter, remaining), requestAbort.signal);
-      }
+      lastStatus = fallback.status;
     }
 
-    if (shouldTryFallback && attempts < MAX_UPSTREAM_ATTEMPTS && Date.now() < deadlineAt) {
-      const fallbackParts: Array<Record<string, unknown>> = [
-        {
-          inlineData: {
-            mimeType,
-            data: imageData,
-          },
-        },
-      ];
-      if (sheetImageData && sheetMimeType) {
-        fallbackParts.push({
-          inlineData: {
-            mimeType: sheetMimeType,
-            data: sheetImageData,
-          },
-        });
-      }
-      fallbackParts.push({
-        text: prompt,
-      });
-
-      const fallbackBody = JSON.stringify({
-        contents: [
-          {
-            role: 'user',
-            parts: fallbackParts,
-          },
-        ],
-        generationConfig: {
-          responseModalities: ['IMAGE'],
-          imageConfig: {
-            aspectRatio: '1:1',
-            imageSize: '1K',
-            background: 'TRANSPARENT',
-          },
-          thinkingConfig: {
-            thinkingLevel: thinkingLevel.toUpperCase(),
-          },
-        },
-      });
-
-      attempts += 1;
-      const fallbackRes = await fetchImpl(generateContentEndpoint(model), {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          'x-goog-api-key': apiKey,
-        },
-        body: fallbackBody,
-        redirect: 'error',
-        signal: AbortSignal.any([
-          requestAbort.signal,
-          AbortSignal.timeout(attemptTimeoutMs()),
-        ]),
-      });
-
-      lastStatus = fallbackRes.status;
-      lastRetryAfter = fallbackRes.headers.get('retry-after');
-
-      if (fallbackRes.ok) {
-        let payload: unknown = await readUpstreamJson(fallbackRes);
-        const extracted = validatedExtractedImage(
-          extractImageFromGenerateContentPayload(payload),
-        );
-        // Drop large upstream thoughtSignature blobs immediately.
-        payload = null;
-        if (extracted) {
-          res.status(200).json({
-            mimeType: extracted.mimeType,
-            data: extracted.data,
-            model,
-            attempts,
-          });
-          return;
-        }
-        lastStatus = 422;
-      } else {
-        await fallbackRes.body?.cancel();
-        if (lastStatus === 429) {
-          res.setHeader('Retry-After', sanitizeRetryAfter(lastRetryAfter));
-          res.status(429).json({
-            error:
-              'Rate or quota limit reached. Wait a moment and try again.',
-            attempts,
-          });
-          return;
-        }
-      }
-    }
-
-    const mappedStatus = safeErrorStatus(lastStatus);
-    const messages: Record<number, string> = {
-      400: 'The generation request was rejected. Try another character or action.',
-      401: 'The server API key is unauthorized or lacks access to Nano Banana 3.',
-      404: 'Nano Banana 3 is unavailable for this API key.',
-      422: 'Nano Banana 3 returned no transparent PNG image. Try another character or action.',
-    };
-    const retryable = mappedStatus === 500;
-    res.status(mappedStatus).json({
-      error:
-        messages[mappedStatus] ||
-        'Could not generate sprite frame. Try again in a moment.',
-      attempts,
-      ...(retryable ? { retryable: true } : {}),
-    });
+    sendMappedUpstreamError(res, lastStatus, state.attempts);
   } catch (err) {
     if (requestAbort.signal.aborted || res.writableEnded) {
       return;
@@ -953,7 +1139,7 @@ export async function handleGenerateFrame(
       error: isTimeout
         ? 'Nano Banana 3 timed out. Try generating again.'
         : 'Could not generate sprite frame. Try again in a moment.',
-      attempts,
+      attempts: state.attempts,
       retryable: true,
     });
   } finally {
