@@ -1,3 +1,4 @@
+import { useState } from 'react';
 import { formatCallCost, getGridSpec, shouldWarnGridBleed } from '../lib/sheet2x2.ts';
 import type { GridAdherenceReport, PipelineQaReport } from '../types.ts';
 
@@ -8,7 +9,10 @@ interface PipelineQaBarProps {
   hasManualEdits: boolean;
   isBusy?: boolean;
   retryCountdownSec?: number;
-  onOpenPixelEditor: () => void;
+  /** Whether the metrics start open. The status chip always shows. */
+  defaultExpanded: boolean;
+  /** Omitted while Pixel Studio is already open. */
+  onOpenPixelEditor?: () => void;
   onResetManualEdits: () => void;
   onEnableBinaryAlpha: () => void;
   onFallbackChaining?: () => void;
@@ -21,11 +25,14 @@ export function PipelineQaBar({
   hasManualEdits,
   isBusy = false,
   retryCountdownSec = 0,
+  defaultExpanded,
   onOpenPixelEditor,
   onResetManualEdits,
   onEnableBinaryAlpha,
   onFallbackChaining,
 }: PipelineQaBarProps) {
+  const [expanded, setExpanded] = useState(defaultExpanded);
+
   if (qa.frameCount === 0 && qa.status !== 'error' && qa.status !== 'fail') {
     return null;
   }
@@ -50,6 +57,9 @@ export function PipelineQaBar({
     gridAdherence && shouldWarnGridBleed(gridAdherence),
   );
 
+  const issueCount =
+    qa.warnings.length + (gridAdherence?.warnings.length ?? 0);
+
   return (
     <div
       className="qa-bar"
@@ -58,12 +68,29 @@ export function PipelineQaBar({
     >
       <div className="qa-bar-main">
         <div className="qa-metrics">
-          <span className={`qa-badge qa-badge-${qa.status}`}>{badgeLabel}</span>
+          <button
+            type="button"
+            className="qa-toggle"
+            aria-expanded={expanded}
+            onClick={() => setExpanded((prev) => !prev)}
+          >
+            <span className={`qa-badge qa-badge-${qa.status}`}>
+              {badgeLabel}
+            </span>
+            {issueCount > 0 && (
+              <span className="qa-stat qa-stat-warn">
+                {issueCount} {issueCount === 1 ? 'note' : 'notes'}
+              </span>
+            )}
+            <span className="qa-chevron" aria-hidden="true">
+              {expanded ? '▴' : '▾'}
+            </span>
+          </button>
           {qa.status === 'error' ? (
             <span className="qa-stat qa-stat-warn">
               {qa.errorMessage || 'Pipeline execution failed.'}
             </span>
-          ) : (
+          ) : expanded && (
             <>
               <span className="qa-stat">
                 <strong>
@@ -110,7 +137,7 @@ export function PipelineQaBar({
               Fix Alpha Fringe
             </button>
           )}
-          {pipelineEnabled && qa.status !== 'error' && qa.frameCount > 0 && (
+          {onOpenPixelEditor && pipelineEnabled && qa.status !== 'error' && qa.frameCount > 0 && (
             <button
               type="button"
               className="btn btn-secondary btn-xs"
@@ -132,7 +159,7 @@ export function PipelineQaBar({
       </div>
 
       {/* Phase 3 & 4: N×N Grid-Adherence Warning Telemetry (warning only, never hard-fails QA) */}
-      {gridAdherence && adherenceSpec && qa.status !== 'error' && (
+      {(expanded || hasBleedWarning) && gridAdherence && adherenceSpec && qa.status !== 'error' && (
         <div
           className={`qa-adherence-row ${hasBleedWarning ? 'has-bleed' : ''}`}
           role={hasBleedWarning ? 'alert' : undefined}
@@ -181,7 +208,7 @@ export function PipelineQaBar({
         </div>
       )}
 
-      {qa.status !== 'error' &&
+      {expanded && qa.status !== 'error' &&
         (qa.warnings.length > 0 || (gridAdherence?.warnings.length ?? 0) > 0) && (
           <ul className="qa-warnings-list" aria-label="QA warnings and failed checks">
             {qa.warnings.map((warning) => (

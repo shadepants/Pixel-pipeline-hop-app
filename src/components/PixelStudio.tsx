@@ -28,25 +28,11 @@ export interface PixelStudioProps {
   actionLabel: string;
   paletteHex: readonly string[];
   pipelineEnabled: boolean;
-  embedded?: boolean;
   onEnablePipeline?: () => void;
-  onClose?: () => void;
+  onBackToStage: () => void;
   onSaveFrame: (frameId: string, imageData: ImageData) => void;
   onResetFrame: (frameId: string) => void;
   studioHandleRef?: { current: PixelStudioHandle | null };
-}
-
-export interface PixelEditorModalProps {
-  open: boolean;
-  initialFrameId: string | null;
-  frames: readonly SpriteFrameItem[];
-  actionLabel: string;
-  paletteHex: readonly string[];
-  pipelineEnabled: boolean;
-  onEnablePipeline?: () => void;
-  onClose: () => void;
-  onSaveFrame: (frameId: string, imageData: ImageData) => void;
-  onResetFrame: (frameId: string) => void;
 }
 
 const ONION_MODES: readonly { id: OnionSkinMode; label: string }[] = [
@@ -204,9 +190,8 @@ export function PixelStudioWorkspace({
   actionLabel,
   paletteHex,
   pipelineEnabled,
-  embedded = false,
   onEnablePipeline,
-  onClose,
+  onBackToStage,
   onSaveFrame,
   onResetFrame,
   studioHandleRef,
@@ -247,15 +232,6 @@ export function PixelStudioWorkspace({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [dirty, setDirty] = useState(false);
-
-  useEffect(() => {
-    if (
-      initialFrameId &&
-      loadedFrames.some((f) => f.id === initialFrameId)
-    ) {
-      setActiveFrameId(initialFrameId);
-    }
-  }, [initialFrameId, loadedFrames]);
 
   const activeFrame = useMemo(() => {
     if (loadedFrames.length === 0) return null;
@@ -648,12 +624,12 @@ export function PixelStudioWorkspace({
 
   return (
     <div
-      className={embedded ? 'pixel-studio-shell panel' : 'modal-card pixel-editor-card'}
+      className="pixel-studio-shell panel"
     >
       <div className="modal-head">
         <div>
           <h2 className="modal-title">
-            {embedded ? 'Pixel Studio' : '1× Pixel Touch-Up'} · {activeLabel}
+            Pixel Studio · {activeLabel}
           </h2>
           <p className="modal-subtitle">
             {gridDim}×{gridDim} native grid · Frame {activeFrame.index + 1}/
@@ -680,23 +656,6 @@ export function PixelStudioWorkspace({
                 Next ›
               </button>
             </div>
-          )}
-          {!embedded && onClose && (
-            <button
-              type="button"
-              className="icon-btn"
-              aria-label="Close pixel editor"
-              onClick={onClose}
-            >
-              <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
-                <path
-                  d="M3.5 3.5L12.5 12.5M12.5 3.5L3.5 12.5"
-                  stroke="currentColor"
-                  strokeWidth="1.6"
-                  strokeLinecap="round"
-                />
-              </svg>
-            </button>
           )}
         </div>
       </div>
@@ -906,15 +865,13 @@ export function PixelStudioWorkspace({
             : 'All pixels stay strictly 1-bit alpha & palette-clean'}
         </span>
         <div className="modal-foot-actions">
-          {!embedded && onClose && (
-            <button
-              type="button"
-              className="btn btn-secondary"
-              onClick={onClose}
-            >
-              Close
-            </button>
-          )}
+          <button
+            type="button"
+            className="btn btn-secondary"
+            onClick={onBackToStage}
+          >
+            Back to Stage
+          </button>
           <button
             type="button"
             className="btn btn-primary"
@@ -924,69 +881,6 @@ export function PixelStudioWorkspace({
             Apply to {activeLabel}
           </button>
         </div>
-      </div>
-    </div>
-  );
-}
-
-export function PixelEditorModal({
-  open,
-  initialFrameId,
-  frames,
-  actionLabel,
-  paletteHex,
-  pipelineEnabled,
-  onEnablePipeline,
-  onClose,
-  onSaveFrame,
-  onResetFrame,
-}: PixelEditorModalProps) {
-  const studioHandleRef = useRef<PixelStudioHandle | null>(null);
-
-  const handleClose = useCallback(() => {
-    studioHandleRef.current?.commitPendingEdits();
-    onClose();
-  }, [onClose]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.preventDefault();
-        handleClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, handleClose]);
-
-  if (!open) return null;
-
-  return (
-    <div
-      className="modal-scrim"
-      role="dialog"
-      aria-modal="true"
-      aria-label="1x Pixel Touch-Up Editor"
-      onClick={handleClose}
-    >
-      <div
-        className="pixel-editor-modal-inner"
-        onClick={(e: { stopPropagation: () => void }) => e.stopPropagation()}
-      >
-        <PixelStudioWorkspace
-          frames={frames}
-          initialFrameId={initialFrameId}
-          actionLabel={actionLabel}
-          paletteHex={paletteHex}
-          pipelineEnabled={pipelineEnabled}
-          embedded={false}
-          onEnablePipeline={onEnablePipeline}
-          onClose={handleClose}
-          onSaveFrame={onSaveFrame}
-          onResetFrame={onResetFrame}
-          studioHandleRef={studioHandleRef}
-        />
       </div>
     </div>
   );

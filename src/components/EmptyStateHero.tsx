@@ -1,13 +1,18 @@
 import { useEffect, useRef, useState } from 'react';
-import { DEFAULT_EXAMPLE } from '../data/examples.ts';
-import { FRAME_ORDER, type SpriteFrameKey } from '../types.ts';
+import { DEFAULT_EXAMPLE, PRELOADED_EXAMPLES } from '../data/examples.ts';
+import {
+  FRAME_ORDER,
+  VIEW_LABELS,
+  type ExamplePack,
+  type SpriteFrameKey,
+} from '../types.ts';
 import { MediaUploadDisclaimer } from './MediaUploadDisclaimer.tsx';
 
 interface EmptyStateHeroProps {
   onSelectFile: (file: File) => void;
   onOpenSketch: () => void;
   onOpenInputEditor: () => void;
-  onOpenExamples: () => void;
+  onSelectExample: (example: ExamplePack) => void;
   errorMessage?: string | null;
 }
 
@@ -346,7 +351,7 @@ export function EmptyStateHero({
   onSelectFile,
   onOpenSketch,
   onOpenInputEditor,
-  onOpenExamples,
+  onSelectExample,
   errorMessage,
 }: EmptyStateHeroProps) {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -508,31 +513,35 @@ export function EmptyStateHero({
         )}
 
         <div className="empty-foot">
-          <button
-            type="button"
-            className="text-link-btn"
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
-              onOpenExamples();
-            }}
-          >
-            <span>Try an example</span>
-            <svg
-              width="14"
-              height="14"
-              viewBox="0 0 16 16"
-              fill="none"
-              aria-hidden="true"
-            >
-              <path
-                d="M3.5 8H12.5M9 4.5L12.5 8L9 11.5"
-                stroke="currentColor"
-                strokeWidth="1.45"
-                strokeLinecap="round"
-                strokeLinejoin="round"
-              />
-            </svg>
-          </button>
+          <section className="starter-packs" aria-labelledby="starter-title">
+            <h2 id="starter-title" className="starter-title">
+              Or start with a ready-made character
+            </h2>
+            <div className="starter-grid">
+              {PRELOADED_EXAMPLES.map((example) => (
+                <button
+                  key={example.id}
+                  type="button"
+                  className="starter-card"
+                  onClick={() => onSelectExample(example)}
+                >
+                  <img
+                    src={example.paths.idle}
+                    alt=""
+                    width={72}
+                    height={72}
+                    decoding="async"
+                    crossOrigin="anonymous"
+                    className="starter-thumb"
+                  />
+                  <span className="starter-name">{example.name}</span>
+                  <span className="starter-view">
+                    {VIEW_LABELS[example.view]}
+                  </span>
+                </button>
+              ))}
+            </div>
+          </section>
           <MediaUploadDisclaimer variant="hero" />
         </div>
       </div>

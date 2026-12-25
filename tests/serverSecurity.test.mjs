@@ -1206,7 +1206,7 @@ describe('Static security audit across src/, dist/, vite.config.ts, and metadata
         );
       }
     }
-    assert.equal(imgTagCount, 10, 'Expected all 10 component <img> tags audited');
+    assert.equal(imgTagCount, 11, 'Expected all 11 component <img> tags audited');
 
     const packerSrc = fs.readFileSync(
       path.join(rootDir, 'src', 'lib', 'spritePacker.ts'),
