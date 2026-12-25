@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
+import fs from 'node:fs';
 
 import {
   EMPTY_FRAME_HISTORY,
@@ -356,5 +357,22 @@ test('Phase 5: Local Project Library serializes, saves, lists, hydrates, caps, a
   assert.equal(
     afterDelete.some((p) => p.id === capped[0].id),
     false,
+  );
+});
+
+test('Every save and export in App applies unsaved Pixel Studio strokes first', () => {
+  const app = fs.readFileSync(new URL('../src/App.tsx', import.meta.url), 'utf8');
+  const wired = [
+    ...app.matchAll(
+      /(onDownload\w+|onQuickSaveProject|onSaveCurrent)=\{([\s\S]*?)\}\n/g,
+    ),
+  ];
+  assert.equal(wired.length, 14, 'save and export props found in App.tsx');
+  for (const [, prop, handler] of wired) {
+    assert.match(handler, /runWithLatestEdits\('/, `${prop} skips unapplied strokes`);
+  }
+  assert.match(
+    app,
+    /const runWithLatestEdits[^\n]*\n\s*commitPendingPixelEdits\(\);\n\s*runWhenSettled\(/,
   );
 });

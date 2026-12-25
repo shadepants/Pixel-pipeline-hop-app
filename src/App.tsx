@@ -28,6 +28,7 @@ import { UploadCard } from './components/UploadCard.tsx';
 import { NARROW_QUERY, useMediaQuery } from './hooks/useMediaQuery.ts';
 import { usePixelPipeline } from './hooks/usePixelPipeline.ts';
 import { useProjectLibrary } from './hooks/useProjectLibrary.ts';
+import { useSettledActions } from './hooks/useSettledActions.ts';
 import { useSpriteExports } from './hooks/useSpriteExports.ts';
 import { useSpriteGeneration } from './hooks/useSpriteGeneration.ts';
 import { useTheme } from './hooks/useTheme.ts';
@@ -168,6 +169,7 @@ export function App() {
   }, []);
 
   const {
+    isPipelineSettled,
     processedFrames,
     setProcessedFrames,
     qaReport,
@@ -739,6 +741,29 @@ export function App() {
     setErrorNotice,
   });
 
+  // Every save and export goes through here, so none can miss unapplied strokes
+  const runWhenSettled = useSettledActions(
+    {
+      save: handleSaveProject,
+      sheetPng: handleDownloadSheetPng,
+      normalsPng: handleDownloadNormalsPng,
+      gif: handleDownloadGif,
+      zip: handleDownloadZip,
+      godotTres: handleDownloadGodotTres,
+      atlasJson: handleDownloadAtlasJson,
+      asepriteJson: handleDownloadAsepriteJson,
+      hex: handleDownloadHex,
+      gpl: handleDownloadGpl,
+      recipe: handleDownloadRecipe,
+    },
+    isPipelineSettled,
+    loadSeqRef,
+  );
+  const runWithLatestEdits: typeof runWhenSettled = (name, arg) => {
+    commitPendingPixelEdits();
+    runWhenSettled(name, arg);
+  };
+
   return (
     <div className="app-shell">
       <TopBar
@@ -752,7 +777,7 @@ export function App() {
         onReturnHome={handleReturnHome}
         onOpenLibrary={() => setLibraryOpen(true)}
         onQuickSaveProject={() =>
-          void handleSaveProject(activeProjectId ?? undefined)
+          runWithLatestEdits('save', activeProjectId ?? undefined)
         }
         onOpenExamples={() => setExamplesOpen(true)}
         onOpenGuide={() => setGuideOpen(true)}
@@ -818,8 +843,8 @@ export function App() {
                 }
                 onChangeConfig={handlePanelConfigChange}
                 onChangeStageRenderMode={setRenderMode}
-                onDownloadHex={handleDownloadHex}
-                onDownloadGpl={handleDownloadGpl}
+                onDownloadHex={() => runWithLatestEdits('hex')}
+                onDownloadGpl={() => runWithLatestEdits('gpl')}
               />
             )}
             {activeInspectorTab === 'export' && (
@@ -832,16 +857,16 @@ export function App() {
                 pipelineEnabled={pipelineConfig.enabled}
                 disabled={isBusy}
                 onChangeScale={setExportScale}
-                onDownloadSheetPng={() => void handleDownloadSheetPng()}
-                onDownloadNormalsPng={() => void handleDownloadNormalsPng()}
-                onDownloadGif={() => void handleDownloadGif()}
-                onDownloadZip={() => void handleDownloadZip()}
-                onDownloadGodotTres={handleDownloadGodotTres}
-                onDownloadAtlasJson={handleDownloadAtlasJson}
-                onDownloadAsepriteJson={handleDownloadAsepriteJson}
-                onDownloadHex={handleDownloadHex}
-                onDownloadGpl={handleDownloadGpl}
-                onDownloadRecipe={handleDownloadRecipe}
+                onDownloadSheetPng={() => runWithLatestEdits('sheetPng')}
+                onDownloadNormalsPng={() => runWithLatestEdits('normalsPng')}
+                onDownloadGif={() => runWithLatestEdits('gif')}
+                onDownloadZip={() => runWithLatestEdits('zip')}
+                onDownloadGodotTres={() => runWithLatestEdits('godotTres')}
+                onDownloadAtlasJson={() => runWithLatestEdits('atlasJson')}
+                onDownloadAsepriteJson={() => runWithLatestEdits('asepriteJson')}
+                onDownloadHex={() => runWithLatestEdits('hex')}
+                onDownloadGpl={() => runWithLatestEdits('gpl')}
+                onDownloadRecipe={() => runWithLatestEdits('recipe')}
               />
             )}
           </InspectorHost>
@@ -1078,7 +1103,7 @@ export function App() {
         isSaving={isSavingProject}
         onClose={() => setLibraryOpen(false)}
         onSaveCurrent={(overwriteId?: string) =>
-          void handleSaveProject(overwriteId)
+          runWithLatestEdits('save', overwriteId)
         }
         onLoadProject={(proj: SavedSpriteProject) =>
           void handleLoadProject(proj)
