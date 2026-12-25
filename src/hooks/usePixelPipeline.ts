@@ -105,6 +105,18 @@ export function usePixelPipeline({
   const [pipelineConfig, setPipelineConfigState] =
     useState<PixelPipelineConfig>(DEFAULT_PIPELINE_CONFIG);
 
+  // The inputs that processedFrames was last built from
+  const [settledInputs, setSettledInputs] = useState<{
+    baseFrames: SpriteFrameItem[];
+    config: PixelPipelineConfig;
+    actionLabel: string;
+  } | null>(null);
+  const isPipelineSettled =
+    settledInputs !== null &&
+    settledInputs.baseFrames === baseFrames &&
+    settledInputs.config === pipelineConfig &&
+    settledInputs.actionLabel === displayActionLabel;
+
   const pipelineConfigRef = useRef<PixelPipelineConfig>(pipelineConfig);
   pipelineConfigRef.current = pipelineConfig;
 
@@ -141,22 +153,25 @@ export function usePixelPipeline({
       prevDeps!.baseFrames === baseFrames &&
       isDebouncedConfigChange(prevDeps!.config, pipelineConfig);
 
-    lastPipelineDepsRef.current = {
+    const inputs = {
       baseFrames,
       config: pipelineConfig,
       actionLabel: displayActionLabel,
     };
+    lastPipelineDepsRef.current = inputs;
 
     // Accepting a palette-locked single-cell regen already updated processedFrames + QA
     // without touching other frames' RGBA buffers — skip re-fitting k-means on this commit.
     if (skipNextPipelinePassRef.current) {
       skipNextPipelinePassRef.current = false;
+      setSettledInputs(inputs);
       return;
     }
 
     if (baseFrames.length === 0) {
       setProcessedFrames([]);
       setQaReport(EMPTY_QA);
+      setSettledInputs(inputs);
       return;
     }
     // Slots exist but none loaded: let the pipeline run so enabled-empty
@@ -219,6 +234,7 @@ export function usePixelPipeline({
         if (cancelled || seq !== pipelineRunSeqRef.current) return;
         setProcessedFrames(res.frames);
         setQaReport(res.qa);
+        setSettledInputs(inputs);
       } catch (err) {
         if (cancelled || seq !== pipelineRunSeqRef.current) return;
         const detail =
@@ -228,6 +244,7 @@ export function usePixelPipeline({
         console.error('[pixel-pipeline] processing error:', err);
         setProcessedFrames([]);
         setQaReport(createErrorQaReport(detail));
+        setSettledInputs(inputs);
       }
     };
 
@@ -331,6 +348,7 @@ export function usePixelPipeline({
   }, [setPipelineConfig]);
 
   return {
+    isPipelineSettled,
     processedFrames,
     setProcessedFrames,
     qaReport,
