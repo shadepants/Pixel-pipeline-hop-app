@@ -292,7 +292,11 @@ export function TestStage({
                 onChangeBackdrop(opt.id);
               }}
             >
-              {opt.label}
+              <span
+                className={`backdrop-swatch backdrop-${opt.id}`}
+                aria-hidden="true"
+              />
+              <span className="backdrop-label">{opt.label}</span>
             </button>
           ))}
         </div>
