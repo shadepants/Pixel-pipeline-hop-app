@@ -65,7 +65,7 @@ export function TopBar({
   );
 
   return (
-    <header className="topbar">
+    <header className={`topbar ${hasCharacter ? 'has-character' : ''}`}>
       <div className="topbar-inner">
         <div className="brand-cluster">
           {hasCharacter ? (
@@ -159,7 +159,7 @@ export function TopBar({
                 strokeLinejoin="round"
               />
             </svg>
-            <span>Library</span>
+            <span className="topbar-label">Library</span>
             {savedCount > 0 && (
               <span className="topbar-count-pill" aria-label={`${savedCount} saved projects`}>
                 {savedCount}
@@ -196,7 +196,7 @@ export function TopBar({
                 strokeLinejoin="round"
               />
             </svg>
-            <span>Tools Guide</span>
+            <span className="topbar-label">Tools Guide</span>
           </button>
 
           <button
@@ -252,7 +252,7 @@ export function TopBar({
                 strokeWidth="1.4"
               />
             </svg>
-            <span>Examples</span>
+            <span className="topbar-label">Examples</span>
           </button>
         </div>
       </div>

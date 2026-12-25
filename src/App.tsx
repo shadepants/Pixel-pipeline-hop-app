@@ -5,7 +5,13 @@ import { ExportCard } from './components/ExportCard.tsx';
 import { FrameDebugger } from './components/FrameDebugger.tsx';
 import { GenerationControls } from './components/GenerationControls.tsx';
 import { InputEditorModal } from './components/InputEditorModal.tsx';
+import {
+  InspectorHost,
+  type InspectorTab,
+  type InspectorTabInfo,
+} from './components/InspectorHost.tsx';
 import { LibraryDrawer } from './components/LibraryDrawer.tsx';
+import { MobileNav } from './components/MobileNav.tsx';
 import { PipelineGuideDrawer } from './components/PipelineGuideDrawer.tsx';
 import { PipelinePanel } from './components/PipelinePanel.tsx';
 import { PipelineQaBar } from './components/PipelineQaBar.tsx';
@@ -14,11 +20,13 @@ import {
   PixelStudioWorkspace,
   type PixelStudioHandle,
 } from './components/PixelEditorModal.tsx';
+import { RunStatusBar } from './components/RunStatusBar.tsx';
 import { SketchModal } from './components/SketchModal.tsx';
 import { SpriteStrip } from './components/SpriteStrip.tsx';
 import { TestStage, type TestStageHandle } from './components/TestStage.tsx';
 import { TopBar } from './components/TopBar.tsx';
 import { UploadCard } from './components/UploadCard.tsx';
+import { NARROW_QUERY, useMediaQuery } from './hooks/useMediaQuery.ts';
 import { usePixelPipeline } from './hooks/usePixelPipeline.ts';
 import { useProjectLibrary } from './hooks/useProjectLibrary.ts';
 import { useSpriteExports } from './hooks/useSpriteExports.ts';
@@ -97,9 +105,9 @@ export function App() {
   const [pixelStudioFocusId, setPixelStudioFocusId] = useState<string | null>(
     null,
   );
-  const [leftRailTab, setLeftRailTab] = useState<'pipeline' | 'export'>(
-    'pipeline',
-  );
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('create');
+  const [sheetOpen, setSheetOpen] = useState(false);
+  const isNarrow = useMediaQuery(NARROW_QUERY);
 
   // Frame-level Undo/Redo history & grid/generation mode selection
   const [frameHistory, setFrameHistory] =
@@ -317,6 +325,7 @@ export function App() {
   const resetWorkspaceState = useCallback(
     (options?: { clearFrames?: boolean; resetStageTab?: boolean }) => {
       resetGenerationState();
+      setSheetOpen(false);
       rawFramesRef.current = {};
       setFrameHistory(EMPTY_FRAME_HISTORY);
       setActiveProjectId(null);
@@ -654,6 +663,7 @@ export function App() {
 
   const handleGenerateFromControls = useCallback(() => {
     commitPendingPixelEdits();
+    setSheetOpen(false);
     handleGeneratePrimary();
   }, [commitPendingPixelEdits, handleGeneratePrimary]);
 
@@ -668,6 +678,46 @@ export function App() {
     ? exportScale
     : 1;
   const enabledFrameCount = Math.max(1, enabledFrames.length);
+
+  const inspectorTabs: readonly InspectorTabInfo[] = [
+    { id: 'create', label: 'Create' },
+    {
+      id: 'pipeline',
+      label: 'Pipeline',
+      badge: pipelineConfig.enabled ? `${pipelineConfig.resolution}px` : 'Raw',
+      disabled: !hasAnySprite,
+    },
+    {
+      id: 'export',
+      label: 'Export',
+      badge: `${activeFrameSize * effectiveExportScale}px`,
+      disabled: !hasAnySprite,
+    },
+  ];
+  const activeInspectorTab: InspectorTab = hasAnySprite
+    ? inspectorTab
+    : 'create';
+  const isCreateVisible =
+    activeInspectorTab === 'create' && (!isNarrow || sheetOpen);
+  const isOverlayOpen =
+    examplesOpen ||
+    guideOpen ||
+    libraryOpen ||
+    sketchOpen ||
+    inputEditorOpen ||
+    pixelEditorFrameId !== null;
+
+  const handleCloseSheet = useCallback(() => setSheetOpen(false), []);
+
+  const handleOpenInspectorTab = useCallback((tab: InspectorTab) => {
+    setInspectorTab(tab);
+    setSheetOpen(true);
+  }, []);
+
+  const handleShowStage = useCallback(() => {
+    setSheetOpen(false);
+    window.scrollTo({ top: 0 });
+  }, []);
 
   const {
     handleDownloadSheetPng,
@@ -721,111 +771,94 @@ export function App() {
         />
       ) : (
         <main className="workbench">
-          <aside className="controls-col" aria-label="Sprite and pipeline controls">
-            <UploadCard
-              source={source}
-              disabled={isBusy}
-              onSelectFile={(file: File) => void handleSelectFile(file)}
-              onOpenSketch={() => setSketchOpen(true)}
-              onOpenInputEditor={() => setInputEditorOpen(true)}
-              onClear={handleReturnHome}
-            />
+          <InspectorHost
+            tabs={inspectorTabs}
+            activeTab={activeInspectorTab}
+            isNarrow={isNarrow}
+            sheetOpen={sheetOpen}
+            closeOnEscape={!isOverlayOpen}
+            onSelectTab={setInspectorTab}
+            onCloseSheet={handleCloseSheet}
+          >
+            {activeInspectorTab === 'create' && (
+              <>
+                <UploadCard
+                  source={source}
+                  disabled={isBusy}
+                  onSelectFile={(file: File) => void handleSelectFile(file)}
+                  onOpenSketch={() => setSketchOpen(true)}
+                  onOpenInputEditor={() => setInputEditorOpen(true)}
+                  onClear={handleReturnHome}
+                />
 
-            <GenerationControls
-              view={view}
-              actionInput={actionInput}
-              gridSize={gridSize}
-              generationMode={generationMode}
-              isBusy={isBusy}
-              phaseLabel={phaseLabel}
-              retryCountdownSec={retryCountdownSec}
-              lastGenerationCost={lastGenerationCost}
-              errorMessage={notice?.kind === 'error' ? notice.message : null}
-              onChangeView={setView}
-              onChangeActionInput={setActionInput}
-              onChangeGridSize={setGridSize}
-              onChangeGenerationMode={setGenerationMode}
-              onGeneratePrimary={handleGenerateFromControls}
-              onCancelGeneration={handleCancelGeneration}
-            />
-
-            {hasAnySprite && (
-              <div className="rail-tabs-wrap">
-                <div
-                  className="segmented rail-tabs"
-                  role="tablist"
-                  aria-label="Advanced sprite tools"
-                >
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={leftRailTab === 'pipeline'}
-                    className={`seg-btn ${leftRailTab === 'pipeline' ? 'is-active' : ''}`}
-                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                      e.currentTarget.blur();
-                      setLeftRailTab('pipeline');
-                    }}
-                  >
-                    Pipeline ·{' '}
-                    {pipelineConfig.enabled
-                      ? `${pipelineConfig.resolution}px`
-                      : 'Raw'}
-                  </button>
-                  <button
-                    type="button"
-                    role="tab"
-                    aria-selected={leftRailTab === 'export'}
-                    className={`seg-btn ${leftRailTab === 'export' ? 'is-active' : ''}`}
-                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                      e.currentTarget.blur();
-                      setLeftRailTab('export');
-                    }}
-                  >
-                    Export · {activeFrameSize * effectiveExportScale}px
-                  </button>
-                </div>
-
-                {leftRailTab === 'pipeline' ? (
-                  <PipelinePanel
-                    config={pipelineConfig}
-                    qa={qaReport}
-                    disabled={isBusy}
-                    hasPixelEdits={() =>
-                      hasManualEdits ||
-                      Boolean(pixelStudioHandleRef.current?.hasPendingEdits())
-                    }
-                    onChangeConfig={handlePanelConfigChange}
-                    onChangeStageRenderMode={setRenderMode}
-                    onDownloadHex={handleDownloadHex}
-                    onDownloadGpl={handleDownloadGpl}
-                  />
-                ) : (
-                  <ExportCard
-                    baseFrameSize={activeFrameSize}
-                    enabledFrameCount={enabledFrameCount}
-                    fps={fps}
-                    exportScale={exportScale}
-                    hasNormals={hasAnySprite && pipelineConfig.normalsEnabled}
-                    pipelineEnabled={pipelineConfig.enabled}
-                    disabled={isBusy}
-                    onChangeScale={setExportScale}
-                    onDownloadSheetPng={() => void handleDownloadSheetPng()}
-                    onDownloadNormalsPng={() => void handleDownloadNormalsPng()}
-                    onDownloadGif={() => void handleDownloadGif()}
-                    onDownloadZip={() => void handleDownloadZip()}
-                    onDownloadGodotTres={handleDownloadGodotTres}
-                    onDownloadAtlasJson={handleDownloadAtlasJson}
-                    onDownloadAsepriteJson={handleDownloadAsepriteJson}
-                    onDownloadHex={handleDownloadHex}
-                    onDownloadGpl={handleDownloadGpl}
-                    onDownloadRecipe={handleDownloadRecipe}
-                  />
-                )}
-              </div>
+                <GenerationControls
+                  view={view}
+                  actionInput={actionInput}
+                  gridSize={gridSize}
+                  generationMode={generationMode}
+                  isBusy={isBusy}
+                  phaseLabel={phaseLabel}
+                  retryCountdownSec={retryCountdownSec}
+                  lastGenerationCost={lastGenerationCost}
+                  errorMessage={notice?.kind === 'error' ? notice.message : null}
+                  onChangeView={setView}
+                  onChangeActionInput={setActionInput}
+                  onChangeGridSize={setGridSize}
+                  onChangeGenerationMode={setGenerationMode}
+                  onGeneratePrimary={handleGenerateFromControls}
+                  onCancelGeneration={handleCancelGeneration}
+                />
+              </>
             )}
-          </aside>
+            {activeInspectorTab === 'pipeline' && (
+              <PipelinePanel
+                config={pipelineConfig}
+                qa={qaReport}
+                disabled={isBusy}
+                hasPixelEdits={() =>
+                  hasManualEdits ||
+                  Boolean(pixelStudioHandleRef.current?.hasPendingEdits())
+                }
+                onChangeConfig={handlePanelConfigChange}
+                onChangeStageRenderMode={setRenderMode}
+                onDownloadHex={handleDownloadHex}
+                onDownloadGpl={handleDownloadGpl}
+              />
+            )}
+            {activeInspectorTab === 'export' && (
+              <ExportCard
+                baseFrameSize={activeFrameSize}
+                enabledFrameCount={enabledFrameCount}
+                fps={fps}
+                exportScale={exportScale}
+                hasNormals={hasAnySprite && pipelineConfig.normalsEnabled}
+                pipelineEnabled={pipelineConfig.enabled}
+                disabled={isBusy}
+                onChangeScale={setExportScale}
+                onDownloadSheetPng={() => void handleDownloadSheetPng()}
+                onDownloadNormalsPng={() => void handleDownloadNormalsPng()}
+                onDownloadGif={() => void handleDownloadGif()}
+                onDownloadZip={() => void handleDownloadZip()}
+                onDownloadGodotTres={handleDownloadGodotTres}
+                onDownloadAtlasJson={handleDownloadAtlasJson}
+                onDownloadAsepriteJson={handleDownloadAsepriteJson}
+                onDownloadHex={handleDownloadHex}
+                onDownloadGpl={handleDownloadGpl}
+                onDownloadRecipe={handleDownloadRecipe}
+              />
+            )}
+          </InspectorHost>
 
           <div className="stage-col">
+            {!isCreateVisible && (
+              <RunStatusBar
+                isBusy={isBusy}
+                phaseLabel={phaseLabel}
+                retryCountdownSec={retryCountdownSec}
+                errorMessage={notice?.kind === 'error' ? notice.message : null}
+                onCancel={handleCancelGeneration}
+              />
+            )}
             {hasAnySprite && (
               <div className="stage-mode-bar">
                 <div
@@ -1019,6 +1052,13 @@ export function App() {
               />
             )}
           </div>
+
+          <MobileNav
+            tabs={inspectorTabs}
+            openTab={sheetOpen ? activeInspectorTab : null}
+            onShowStage={handleShowStage}
+            onOpenTab={handleOpenInspectorTab}
+          />
         </main>
       )}
 

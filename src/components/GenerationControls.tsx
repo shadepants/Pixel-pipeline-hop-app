@@ -178,50 +178,6 @@ export function GenerationControls({
           </button>
         </div>
 
-        <div className="cta-action-row">
-          <button
-            type="button"
-            className="btn btn-primary btn-generate"
-            disabled={isBusy || retryCountdownSec > 0}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
-              onGeneratePrimary();
-            }}
-          >
-            {isBusy ? (
-              <>
-                <span className="spinner" aria-hidden="true" />
-                <span>{phaseLabel || 'Generating sprites...'}</span>
-              </>
-            ) : retryCountdownSec > 0 ? (
-              <span>Rate limited · retry in {retryCountdownSec}s</span>
-            ) : generationMode === 'sheet-2x2' ? (
-              <span>
-                Generate {activeGridSpec.label} sheet (
-                {formatCallCost(activeGridSpec.sheetCallCount)})
-              </span>
-            ) : (
-              <span>
-                Generate {activeGridSpec.label} chained (
-                {formatCallCost(activeGridSpec.chainingCallCount)})
-              </span>
-            )}
-          </button>
-
-          {isBusy && (
-            <button
-              type="button"
-              className="btn btn-secondary btn-cancel-gen"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
-                onCancelGeneration();
-              }}
-            >
-              Cancel
-            </button>
-          )}
-        </div>
-
         {retryCountdownSec > 0 && (
           <div className="retry-countdown-banner" role="status" aria-live="polite">
             <strong>Quota cooldown: {retryCountdownSec}s remaining.</strong> Your
@@ -243,6 +199,50 @@ export function GenerationControls({
           <div className="inline-notice notice-error" role="alert">
             <p>{errorMessage}</p>
           </div>
+        )}
+      </div>
+
+      <div className="cta-action-row">
+        <button
+          type="button"
+          className="btn btn-primary btn-generate"
+          disabled={isBusy || retryCountdownSec > 0}
+          onClick={(e: { currentTarget: HTMLButtonElement }) => {
+            e.currentTarget.blur();
+            onGeneratePrimary();
+          }}
+        >
+          {isBusy ? (
+            <>
+              <span className="spinner" aria-hidden="true" />
+              <span>{phaseLabel || 'Generating sprites...'}</span>
+            </>
+          ) : retryCountdownSec > 0 ? (
+            <span>Rate limited · retry in {retryCountdownSec}s</span>
+          ) : generationMode === 'sheet-2x2' ? (
+            <span>
+              Generate {activeGridSpec.label} sheet (
+              {formatCallCost(activeGridSpec.sheetCallCount)})
+            </span>
+          ) : (
+            <span>
+              Generate {activeGridSpec.label} chained (
+              {formatCallCost(activeGridSpec.chainingCallCount)})
+            </span>
+          )}
+        </button>
+
+        {isBusy && (
+          <button
+            type="button"
+            className="btn btn-secondary btn-cancel-gen"
+            onClick={(e: { currentTarget: HTMLButtonElement }) => {
+              e.currentTarget.blur();
+              onCancelGeneration();
+            }}
+          >
+            Cancel
+          </button>
         )}
       </div>
     </>
