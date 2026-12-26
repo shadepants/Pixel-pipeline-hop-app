@@ -94,7 +94,7 @@ Studio pulls again. Never copy an AI Studio export over this repo.
 CI (`.github/workflows/ci.yml`) runs typecheck, tests, and build on PRs
 and pushes to `main`, but as of 2026-12-26 GitHub Actions cannot start
 jobs on this account (billing lock) — CI execution is UNVERIFIED; run
-`npm test && npm run typecheck && npm run build` locally (108 tests).
+`npm test && npm run typecheck && npm run build` locally (127 tests).
 
 ## Licence
 
