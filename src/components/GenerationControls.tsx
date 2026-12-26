@@ -191,7 +191,11 @@ export function GenerationControls({
             {lastGenerationCost.logicalCalls === 1 ? '' : 's'} ·{' '}
             {lastGenerationCost.upstreamAttempts} upstream attempt
             {lastGenerationCost.upstreamAttempts === 1 ? '' : 's'} (includes
-            server retries)
+            server retries
+            {lastGenerationCost.cancelledAttempts > 0
+              ? ` and ${lastGenerationCost.cancelledAttempts} cancelled`
+              : ''}
+            )
           </p>
         )}
 

@@ -8,6 +8,11 @@ import {
   type SetStateAction,
 } from 'react';
 import {
+  AttemptLedger,
+  preRunRestoreTarget,
+  type GenerationCostSummary,
+} from '../lib/dataLossGuards.ts';
+import {
   createFrameItemsFromManifestAssets,
   createFrameItemsFromSpriteSet,
   EMPTY_FRAME_HISTORY,
@@ -67,10 +72,7 @@ import {
   type StageWorkspaceTab,
 } from '../types.ts';
 
-export interface GenerationCostSummary {
-  logicalCalls: number;
-  upstreamAttempts: number;
-}
+export type { GenerationCostSummary };
 
 interface PreRunFrames {
   frames: SpriteFrameItem[];
@@ -104,6 +106,8 @@ export interface UseSpriteGenerationArgs {
   setFrameHistory: Dispatch<SetStateAction<FrameHistoryState>>;
   setStageTab: Dispatch<SetStateAction<StageWorkspaceTab>>;
   setErrorNotice: (message: string | null) => void;
+  /** Bump when a run replaces the sprite, invalidating queued saves (P1-3). */
+  onSpriteIdentityChange: () => void;
 }
 
 export function useSpriteGeneration({
@@ -128,6 +132,7 @@ export function useSpriteGeneration({
   setFrameHistory,
   setStageTab,
   setErrorNotice,
+  onSpriteIdentityChange,
 }: UseSpriteGenerationArgs) {
   const [pendingFrames, setPendingFrames] = useState<Set<string>>(
     () => new Set(),
@@ -142,25 +147,51 @@ export function useSpriteGeneration({
   const [isRegeneratingCell, setIsRegeneratingCell] = useState(false);
   const [retryCountdownSec, setRetryCountdownSec] = useState(0);
 
-  const generationCostRef = useRef<GenerationCostSummary>({
-    logicalCalls: 0,
-    upstreamAttempts: 0,
-  });
+  // Attempt ledger: every upstream call is tracked from dispatch to settle
+  // so cancelled in-flight calls (which may still bill) land in the
+  // "Last run" accounting exactly once (P1-4).
+  const attemptLedgerRef = useRef(new AttemptLedger());
   const abortRef = useRef<AbortController | null>(null);
-  // Memento of the workspace taken when a run starts, so Cancel can put it back
+  // Memento of the workspace taken when a run starts, so Cancel — and now
+  // failure too — can put it back (P1-4).
   const preRunFramesRef = useRef<PreRunFrames | null>(null);
 
   const isBusy = pendingFrames.size > 0 || isRegeneratingCell;
 
-  const beginGenerationRun = useCallback((logicalCalls: number) => {
-    generationCostRef.current = { logicalCalls, upstreamAttempts: 0 };
-    setLastGenerationCost({ logicalCalls, upstreamAttempts: 0 });
+  const syncGenerationCost = useCallback(() => {
+    setLastGenerationCost(attemptLedgerRef.current.summary());
   }, []);
 
-  const recordUpstreamAttempts = useCallback((attempts: number | undefined) => {
-    generationCostRef.current.upstreamAttempts += attempts ?? 1;
-    setLastGenerationCost({ ...generationCostRef.current });
-  }, []);
+  const beginGenerationRun = useCallback(
+    (logicalCalls: number) => {
+      attemptLedgerRef.current.begin(logicalCalls);
+      syncGenerationCost();
+    },
+    [syncGenerationCost],
+  );
+
+  /** Wrap one upstream call so its attempts are recorded on settle. */
+  const trackUpstreamCall = useCallback(
+    async <T extends { attempts?: number }>(
+      call: () => Promise<T>,
+    ): Promise<T> => {
+      const ledger = attemptLedgerRef.current;
+      const callId = ledger.startCall();
+      try {
+        const result = await call();
+        ledger.settleCall(callId, result.attempts ?? 1);
+        return result;
+      } catch (err) {
+        const attempts =
+          err instanceof NanoBananaApiError ? err.attempts : undefined;
+        ledger.settleCall(callId, attempts);
+        throw err;
+      } finally {
+        syncGenerationCost();
+      }
+    },
+    [syncGenerationCost],
+  );
 
   const rememberPreRunFrames = useCallback(() => {
     preRunFramesRef.current = {
@@ -185,30 +216,56 @@ export function useSpriteGeneration({
     return () => window.clearInterval(timer);
   }, [retryCountdownSec > 0]);
 
-  const applyRateLimitIfNeeded = useCallback(
-    (err: unknown) => {
-      if (err instanceof NanoBananaApiError) {
-        if (err.attempts) recordUpstreamAttempts(err.attempts);
-        if (err.status === 429) {
-          const waitSec = Math.max(1, err.retryAfterSeconds ?? 15);
-          setRetryCountdownSec((prev) => Math.max(prev, waitSec));
-        }
-      }
-    },
-    [recordUpstreamAttempts],
+  // Attempts are recorded by trackUpstreamCall on settle; this only drives
+  // the 429 cooldown countdown.
+  const applyRateLimitIfNeeded = useCallback((err: unknown) => {
+    if (err instanceof NanoBananaApiError && err.status === 429) {
+      const waitSec = Math.max(1, err.retryAfterSeconds ?? 15);
+      setRetryCountdownSec((prev) => Math.max(prev, waitSec));
+    }
+  }, []);
+
+  /**
+   * One restore path for cancel and failure (P1-4): put the pre-run sprite
+   * back when it had an image; when it had none, keep whatever has already
+   * been drawn (and paid for). Returns true when a restore happened.
+   */
+  const restorePreRunFrames = useCallback((): boolean => {
+    const preRun = preRunRestoreTarget(preRunFramesRef.current, hasFrameImage);
+    if (!preRun) return false;
+    rawFramesRef.current = preRun.rawFrames;
+    setGridAdherence(preRun.gridAdherence);
+    setBaseFrames(preRun.frames);
+    return true;
+  }, [rawFramesRef, setBaseFrames]);
+
+  /** Restore after a partial failure and say so in the notice. */
+  const failureNoticeWithRestore = useCallback(
+    (detail: string): string =>
+      restorePreRunFrames()
+        ? `${detail} Your previous sprite was restored.`
+        : detail,
+    [restorePreRunFrames],
   );
+
+  /** Abort in-flight calls, recording them as possibly-billed attempts. */
+  const abortAndRecordCancelled = useCallback(() => {
+    attemptLedgerRef.current.cancelInFlight();
+    syncGenerationCost();
+    abortRef.current?.abort();
+    abortRef.current = null;
+  }, [syncGenerationCost]);
 
   // Aborts in-flight requests and resets transient generation UI state for workspace switches
   const resetGenerationState = useCallback(() => {
-    abortRef.current?.abort();
-    abortRef.current = null;
+    abortAndRecordCancelled();
     preRunFramesRef.current = null;
     setPendingFrames(new Set());
     setIsRegeneratingCell(false);
     setPendingCellRegen(null);
     setGridAdherence(null);
     setPhaseLabel('');
-  }, []);
+  }, [abortAndRecordCancelled]);
 
   // User-triggered cancellation: restores the frames from before the run. When
   // there were none, keeps whatever has already been drawn (and paid for).
@@ -216,25 +273,18 @@ export function useSpriteGeneration({
     if (!abortRef.current && pendingFrames.size === 0 && !isRegeneratingCell) {
       return;
     }
-    abortRef.current?.abort();
-    abortRef.current = null;
+    abortAndRecordCancelled();
     setPendingFrames(new Set());
     setIsRegeneratingCell(false);
     setPhaseLabel('');
     setErrorNotice(null);
-
-    const preRun = preRunFramesRef.current;
+    restorePreRunFrames();
     preRunFramesRef.current = null;
-    if (preRun?.frames.some(hasFrameImage)) {
-      rawFramesRef.current = preRun.rawFrames;
-      setGridAdherence(preRun.gridAdherence);
-      setBaseFrames(preRun.frames);
-    }
   }, [
+    abortAndRecordCancelled,
     isRegeneratingCell,
     pendingFrames.size,
-    rawFramesRef,
-    setBaseFrames,
+    restorePreRunFrames,
     setErrorNotice,
   ]);
 
@@ -242,6 +292,7 @@ export function useSpriteGeneration({
   const handlePixelizeDirect = useCallback(async () => {
     if (isBusy || !source) return;
     setErrorNotice(null);
+    onSpriteIdentityChange();
     try {
       const srcData = await resolveSourceBase64(source);
       rawFramesRef.current = {
@@ -265,6 +316,7 @@ export function useSpriteGeneration({
   }, [
     displayActionLabel,
     isBusy,
+    onSpriteIdentityChange,
     pipelineConfig.pivotNormalize,
     rawFramesRef,
     resolveSourceBase64,
@@ -291,6 +343,8 @@ export function useSpriteGeneration({
     const actionForRun = displayActionLabel;
     const pivotNormalizeForRun = pipelineConfig.pivotNormalize;
     setPendingFrames(new Set(manifest.map((c) => c.key)));
+    beginGenerationRun(spec.sheetCallCount);
+    onSpriteIdentityChange();
     setPhaseLabel(
       `Drawing ${spec.label} sprite sheet (${formatCallCost(spec.sheetCallCount)})...`,
     );
@@ -299,16 +353,14 @@ export function useSpriteGeneration({
       const srcData = await resolveSourceBase64(source);
       if (controller.signal.aborted) return;
 
-      beginGenerationRun(spec.sheetCallCount);
-      const sheetResult = await generateSheetGrid({
+      const sheetResult = await trackUpstreamCall(() => generateSheetGrid({
         referenceBase64: srcData.base64,
         referenceMimeType: srcData.mimeType,
         view,
         gridSize: targetGrid,
         actionLabel: actionForRun,
         signal: controller.signal,
-      });
-      recordUpstreamAttempts(sheetResult.attempts);
+      }));
       if (controller.signal.aborted) return;
 
       setPhaseLabel(`Slicing ${spec.label} cells & running QA...`);
@@ -366,7 +418,12 @@ export function useSpriteGeneration({
           ? err.message
           : `${spec.label} sheet generation failed.`;
       console.warn(`[sprite-hop] ${spec.label} sheet notice:`, detail);
-      setErrorNotice(detail);
+      // Failure restores the pre-run sprite exactly like cancel (P1-4);
+      // raw captures may already have been replaced before the failure.
+      const restored = restorePreRunFrames();
+      setErrorNotice(
+        restored ? `${detail} Your previous sprite was restored.` : detail,
+      );
     } finally {
       if (abortRef.current === controller) {
         abortRef.current = null;
@@ -383,9 +440,11 @@ export function useSpriteGeneration({
     isBusy,
     pipelineConfig.pivotNormalize,
     rawFramesRef,
-    recordUpstreamAttempts,
+    trackUpstreamCall,
+    onSpriteIdentityChange,
     rememberPreRunFrames,
     resolveSourceBase64,
+    restorePreRunFrames,
     retryCountdownSec,
     setBaseFrames,
     setErrorNotice,
@@ -415,6 +474,7 @@ export function useSpriteGeneration({
 
       setPendingFrames(new Set(manifest.map((c) => c.key)));
       beginGenerationRun(spec.chainingCallCount);
+      onSpriteIdentityChange();
       setPhaseLabel(`Drawing idle anchor (1/${spec.chainingCallCount})...`);
 
       try {
@@ -423,15 +483,14 @@ export function useSpriteGeneration({
 
         if (targetGrid === 2) {
           // Stock 2×2 two-beat chaining (1 idle + 3 parallel = 4 calls)
-          const idleResult = await generateTransparentSpriteFrame({
+          const idleResult = await trackUpstreamCall(() => generateTransparentSpriteFrame({
             referenceBase64: srcData.base64,
             referenceMimeType: srcData.mimeType,
             view,
             frame: 'idle',
             actionLabel: actionForRun,
             signal: controller.signal,
-          });
-          recordUpstreamAttempts(idleResult.attempts);
+          }));
           if (controller.signal.aborted) return;
 
           rawFramesRef.current = {
@@ -468,15 +527,14 @@ export function useSpriteGeneration({
           await Promise.all(
             CHAINING_BEAT2_FRAMES.map(async (frameKey) => {
               try {
-                const res = await generateTransparentSpriteFrame({
+                const res = await trackUpstreamCall(() => generateTransparentSpriteFrame({
                   referenceBase64: idleResult.base64,
                   referenceMimeType: idleResult.mimeType,
                   view,
                   frame: frameKey,
                   actionLabel: actionForRun,
                   signal: controller.signal,
-                });
-                recordUpstreamAttempts(res.attempts);
+                }));
                 if (controller.signal.aborted) return;
 
                 rawFramesRef.current = {
@@ -530,10 +588,12 @@ export function useSpriteGeneration({
 
           if (controller.signal.aborted) return;
           if (rateLimitMessage) {
-            setErrorNotice(rateLimitMessage);
+            setErrorNotice(failureNoticeWithRestore(rateLimitMessage));
           } else if (failures.length > 0) {
             setErrorNotice(
-              `Could not finish ${failures.join(', ')}. Hover a frame to regenerate it.`,
+              failureNoticeWithRestore(
+                `Could not finish ${failures.join(', ')}. Hover a frame to regenerate it.`,
+              ),
             );
           }
           return;
@@ -541,7 +601,7 @@ export function useSpriteGeneration({
 
         // Extended 3×3 (9 calls) or 4×4 (16 calls) chaining fallback
         const anchorCell = manifest[0];
-        const anchorResult = await generateGridFrame({
+        const anchorResult = await trackUpstreamCall(() => generateGridFrame({
           referenceBase64: srcData.base64,
           referenceMimeType: srcData.mimeType,
           view,
@@ -549,8 +609,7 @@ export function useSpriteGeneration({
           cellIndex: anchorCell.cellIndex,
           actionLabel: actionForRun,
           signal: controller.signal,
-        });
-        recordUpstreamAttempts(anchorResult.attempts);
+        }));
         if (controller.signal.aborted) return;
 
         rawFramesRef.current = {
@@ -594,7 +653,7 @@ export function useSpriteGeneration({
           await Promise.all(
             batch.map(async (cell) => {
               try {
-                const res = await generateGridFrame({
+                const res = await trackUpstreamCall(() => generateGridFrame({
                   referenceBase64: anchorResult.base64,
                   referenceMimeType: anchorResult.mimeType,
                   view,
@@ -602,8 +661,7 @@ export function useSpriteGeneration({
                   cellIndex: cell.cellIndex,
                   actionLabel: actionForRun,
                   signal: controller.signal,
-                });
-                recordUpstreamAttempts(res.attempts);
+                }));
                 if (controller.signal.aborted) return;
                 rawFramesRef.current = {
                   ...rawFramesRef.current,
@@ -658,10 +716,12 @@ export function useSpriteGeneration({
 
         if (controller.signal.aborted) return;
         if (rateLimitMessage) {
-          setErrorNotice(rateLimitMessage);
+          setErrorNotice(failureNoticeWithRestore(rateLimitMessage));
         } else if (failures.length > 0) {
           setErrorNotice(
-            `Could not finish ${failures.join(', ')}. Use Frame Debugger to regenerate individual cells.`,
+            failureNoticeWithRestore(
+              `Could not finish ${failures.join(', ')}. Use Frame Debugger to regenerate individual cells.`,
+            ),
           );
         }
       } catch (err) {
@@ -670,7 +730,12 @@ export function useSpriteGeneration({
         const detail =
           err instanceof Error ? err.message : 'Sprite generation failed.';
         console.warn('[sprite-hop] generation notice:', detail);
-        setErrorNotice(detail);
+        // The idle anchor may already have replaced the sprite; failure
+        // restores the pre-run sprite exactly like cancel (P1-4).
+        const restored = restorePreRunFrames();
+        setErrorNotice(
+          restored ? `${detail} Your previous sprite was restored.` : detail,
+        );
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
@@ -688,9 +753,12 @@ export function useSpriteGeneration({
       isBusy,
       pipelineConfig.pivotNormalize,
       rawFramesRef,
-      recordUpstreamAttempts,
+      trackUpstreamCall,
+      failureNoticeWithRestore,
+      onSpriteIdentityChange,
       rememberPreRunFrames,
       resolveSourceBase64,
+      restorePreRunFrames,
       retryCountdownSec,
       setBaseFrames,
       setErrorNotice,
@@ -724,6 +792,7 @@ export function useSpriteGeneration({
 
       setPendingFrames(new Set([frameKey]));
       beginGenerationRun(1);
+      onSpriteIdentityChange();
       setPhaseLabel(`Redrawing ${frameTitle.toLowerCase()}...`);
 
       try {
@@ -748,15 +817,14 @@ export function useSpriteGeneration({
         }
         if (controller.signal.aborted) return;
 
-        const res = await generateTransparentSpriteFrame({
+        const res = await trackUpstreamCall(() => generateTransparentSpriteFrame({
           referenceBase64: reference.base64,
           referenceMimeType: reference.mimeType,
           view,
           frame: frameKey,
           actionLabel: actionForRun,
           signal: controller.signal,
-        });
-        recordUpstreamAttempts(res.attempts);
+        }));
         if (controller.signal.aborted) return;
 
         rawFramesRef.current = {
@@ -785,7 +853,10 @@ export function useSpriteGeneration({
         const detail =
           err instanceof Error ? err.message : 'Frame regeneration failed.';
         console.warn('[sprite-hop] regenerate notice:', detail);
-        setErrorNotice(detail);
+        const restored = restorePreRunFrames();
+        setErrorNotice(
+          restored ? `${detail} Your previous sprite was restored.` : detail,
+        );
       } finally {
         if (abortRef.current === controller) {
           abortRef.current = null;
@@ -803,9 +874,11 @@ export function useSpriteGeneration({
       isBusy,
       pipelineConfig.pivotNormalize,
       rawFramesRef,
-      recordUpstreamAttempts,
+      trackUpstreamCall,
+      onSpriteIdentityChange,
       rememberPreRunFrames,
       resolveSourceBase64,
+      restorePreRunFrames,
       retryCountdownSec,
       setBaseFrames,
       setErrorNotice,
@@ -833,6 +906,7 @@ export function useSpriteGeneration({
       setErrorNotice(null);
       setPendingCellRegen(null);
       beginGenerationRun(1);
+      onSpriteIdentityChange();
       setIsRegeneratingCell(true);
 
       abortRef.current?.abort();
@@ -866,7 +940,7 @@ export function useSpriteGeneration({
         );
         if (controller.signal.aborted) return;
 
-        const regenRes = await regenerateSingleCell({
+        const regenRes = await trackUpstreamCall(() => regenerateSingleCell({
           characterBase64: charRef.base64,
           characterMimeType: charRef.mimeType,
           sheetBase64: sheetRef.base64,
@@ -876,8 +950,7 @@ export function useSpriteGeneration({
           cellIndex,
           actionLabel: actionForRun,
           signal: controller.signal,
-        });
-        recordUpstreamAttempts(regenRes.attempts);
+        }));
         if (controller.signal.aborted) return;
 
         // Normalize the single returned 1:1 cell without mutating any existing store frames
@@ -1023,8 +1096,9 @@ export function useSpriteGeneration({
       gridSize,
       isBusy,
       pipelineConfig,
+      onSpriteIdentityChange,
       qaReport.lockedPalette,
-      recordUpstreamAttempts,
+      trackUpstreamCall,
       resolveSourceBase64,
       retryCountdownSec,
       setErrorNotice,
@@ -1036,6 +1110,7 @@ export function useSpriteGeneration({
   const handleAcceptPendingCell = useCallback(async () => {
     if (!pendingCellRegen) return;
     const pending = pendingCellRegen;
+    onSpriteIdentityChange();
 
     try {
       // Replace ONLY the target cell in the store against the existing locked palette
@@ -1174,6 +1249,7 @@ export function useSpriteGeneration({
     }
   }, [
     displayFrames,
+    onSpriteIdentityChange,
     pendingCellRegen,
     pipelineConfig,
     rawFramesRef,

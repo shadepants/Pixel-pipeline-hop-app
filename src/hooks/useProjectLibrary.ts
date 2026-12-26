@@ -102,6 +102,10 @@ export function useProjectLibrary({
   const [saveStatusLabel, setSaveStatusLabel] = useState<string | null>(null);
 
   const saveToastTimerRef = useRef<number | null>(null);
+  // Ref guard (not state): two queued saves resolving in the same tick both
+  // see a stale `isSavingProject=false` closure and would mint duplicate
+  // projects (P1-3).
+  const saveInFlightRef = useRef(false);
 
   useEffect(() => {
     let active = true;
@@ -134,7 +138,8 @@ export function useProjectLibrary({
 
   const handleSaveProject = useCallback(
     async (overwriteId?: string) => {
-      if (!source || !hasAnySprite || isSavingProject) return;
+      if (!source || !hasAnySprite || saveInFlightRef.current) return;
+      saveInFlightRef.current = true;
       setIsSavingProject(true);
       setErrorNotice(null);
       try {
@@ -169,6 +174,7 @@ export function useProjectLibrary({
             : 'Could not save project to browser library.';
         setErrorNotice(detail);
       } finally {
+        saveInFlightRef.current = false;
         setIsSavingProject(false);
       }
     },
@@ -181,7 +187,6 @@ export function useProjectLibrary({
       generationMode,
       gridSize,
       hasAnySprite,
-      isSavingProject,
       pipelineConfig,
       setErrorNotice,
       source,
