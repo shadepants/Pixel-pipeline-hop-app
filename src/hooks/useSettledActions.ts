@@ -1,52 +1,64 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
-  useCallback,
-  useEffect,
-  useRef,
-  useState,
-  type MutableRefObject,
-} from 'react';
-
-interface QueuedAction<Name> {
-  name: Name;
-  arg?: string;
-  workspace: number;
-}
+  enqueueSettledAction,
+  partitionSettledActions,
+  type SettledActionItem,
+} from '../lib/dataLossGuards.ts';
 
 /**
  * Queues work until the pixel pipeline has caught up with the latest edits.
  *
  * Applied strokes only reach `displayFrames` after an async pipeline pass, so
- * saving or exporting straight away would still use the old pixels. Each action
- * is looked up by name when it runs, so it sees the newest frames and not the
- * ones from the click. Actions queued before another character was opened are
- * dropped, so they can never run against the wrong one.
+ * saving or exporting straight away would still use the old pixels. Each
+ * action is bound to the workspace identity captured when it was queued
+ * (character + sprite generation); if that identity changes before the
+ * pipeline settles — character switch, generation, pixelize, input apply —
+ * the action is dropped and reported via `onDropped` instead of running
+ * against the new sprite or vanishing silently. Identical pending intents
+ * dedupe, so a double-click cannot queue duplicate saves.
  */
 export function useSettledActions<
   Actions extends Record<string, (arg?: string) => unknown>,
 >(
   actions: Actions,
   isSettled: boolean,
-  workspaceRef: MutableRefObject<number>,
+  identity: number,
+  onDropped: (dropped: SettledActionItem<keyof Actions & string>[]) => void,
 ): (name: keyof Actions, arg?: string) => void {
-  const [queue, setQueue] = useState<QueuedAction<keyof Actions>[]>([]);
+  const [queue, setQueue] = useState<
+    SettledActionItem<keyof Actions & string>[]
+  >([]);
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
+  const onDroppedRef = useRef(onDropped);
+  onDroppedRef.current = onDropped;
 
   useEffect(() => {
-    if (!isSettled || queue.length === 0) return;
-    setQueue([]);
-    for (const { name, arg, workspace } of queue) {
-      if (workspace === workspaceRef.current) {
-        void actionsRef.current[name](arg);
-      }
+    if (queue.length === 0) return;
+    const { ready, dropped } = partitionSettledActions(queue, identity);
+    if (dropped.length > 0) {
+      // Identity moved on: drop now with feedback, don't wait for settle.
+      setQueue(ready);
+      onDroppedRef.current(dropped);
+      return;
     }
-  }, [isSettled, queue, workspaceRef]);
+    if (!isSettled) return;
+    setQueue([]);
+    for (const { name, arg } of ready) {
+      void actionsRef.current[name](arg);
+    }
+  }, [identity, isSettled, queue]);
 
   return useCallback(
     (name, arg) => {
-      const workspace = workspaceRef.current;
-      setQueue((prev) => [...prev, { name, arg, workspace }]);
+      setQueue((prev) =>
+        enqueueSettledAction(prev, {
+          name: name as keyof Actions & string,
+          arg,
+          identity,
+        }),
+      );
     },
-    [workspaceRef],
+    [identity],
   );
 }

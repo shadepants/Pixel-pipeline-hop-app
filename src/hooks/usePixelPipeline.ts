@@ -6,6 +6,7 @@ import {
   type MutableRefObject,
   type SetStateAction,
 } from 'react';
+import { debounceMsForPipelineChange } from '../lib/dataLossGuards.ts';
 import {
   createFrameItemsFromManifestAssets,
   createFrameItemsFromSpriteSet,
@@ -48,8 +49,6 @@ export const EMPTY_QA: PipelineQaReport = {
   warnings: [],
   activePalette: [],
 };
-
-const SLIDER_DEBOUNCE_MS = 100;
 
 function isDebouncedConfigChange(
   prev: PixelPipelineConfig,
@@ -148,10 +147,18 @@ export function usePixelPipeline({
     const pivotChanged =
       Boolean(prevDeps) &&
       prevDeps!.config.pivotNormalize !== pipelineConfig.pivotNormalize;
-    const shouldDebounce =
-      Boolean(prevDeps) &&
-      prevDeps!.baseFrames === baseFrames &&
-      isDebouncedConfigChange(prevDeps!.config, pipelineConfig);
+    // Debounce slider config changes and Action-label typing (a label-only
+    // change otherwise reruns the whole pipeline per keystroke, P1-1).
+    const debounceMs = prevDeps
+      ? debounceMsForPipelineChange({
+          baseFramesChanged: prevDeps.baseFrames !== baseFrames,
+          debouncedConfigChanged: isDebouncedConfigChange(
+            prevDeps.config,
+            pipelineConfig,
+          ),
+          actionLabelChanged: prevDeps.actionLabel !== displayActionLabel,
+        })
+      : 0;
 
     const inputs = {
       baseFrames,
@@ -248,10 +255,10 @@ export function usePixelPipeline({
       }
     };
 
-    if (shouldDebounce) {
+    if (debounceMs > 0) {
       const timer = window.setTimeout(() => {
         void execute();
-      }, SLIDER_DEBOUNCE_MS);
+      }, debounceMs);
       return () => {
         cancelled = true;
         window.clearTimeout(timer);

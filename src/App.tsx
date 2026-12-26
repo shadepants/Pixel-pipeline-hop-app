@@ -121,6 +121,12 @@ export function App() {
   const baseFramesRef = useRef<SpriteFrameItem[]>(baseFrames);
   baseFramesRef.current = baseFrames;
   const loadSeqRef = useRef(0);
+  // Workspace identity for queued save/export (P1-3): bumps whenever the
+  // sprite a queued action was aimed at is replaced — character switch,
+  // generation, pixelize, input apply — so stale actions drop with a
+  // notice instead of landing on the new sprite.
+  const [workspaceIdentity, setWorkspaceIdentity] = useState(0);
+  const workspaceIdentityRef = useRef(0);
   const stripContainerRef = useRef<HTMLDivElement | null>(null);
   const stageHandleRef = useRef<TestStageHandle | null>(null);
   const pixelStudioHandleRef = useRef<PixelStudioHandle | null>(null);
@@ -129,10 +135,16 @@ export function App() {
     setNotice(message ? { kind: 'error', message } : null);
   }, []);
 
+  const bumpWorkspaceIdentity = useCallback(() => {
+    workspaceIdentityRef.current += 1;
+    setWorkspaceIdentity(workspaceIdentityRef.current);
+  }, []);
+
   const beginWorkspaceLoad = useCallback(() => {
     loadSeqRef.current += 1;
+    bumpWorkspaceIdentity();
     return loadSeqRef.current;
-  }, []);
+  }, [bumpWorkspaceIdentity]);
 
   const isCurrentWorkspaceLoad = useCallback(
     (token: number) => loadSeqRef.current === token,
@@ -167,6 +179,23 @@ export function App() {
   const commitPendingPixelEdits = useCallback(() => {
     pixelStudioHandleRef.current?.commitPendingEdits();
   }, []);
+
+  // One guard for every path that would discard unapplied Pixel Studio
+  // strokes because committing them is impossible or meaningless there
+  // (character switch, reset edits/frame). Data-preserving default: ask,
+  // and only discard on an explicit yes (P1-1).
+  const confirmDiscardPendingPixelEdits = useCallback(
+    (actionDescription: string): boolean => {
+      const handle = pixelStudioHandleRef.current;
+      if (!handle?.hasPendingEdits()) return true;
+      const confirmed = window.confirm(
+        `You have unapplied Pixel Studio edits. ${actionDescription} will discard them. Continue?`,
+      );
+      if (confirmed) handle.discardPendingEdits();
+      return confirmed;
+    },
+    [],
+  );
 
   const {
     isPipelineSettled,
@@ -279,6 +308,7 @@ export function App() {
     setFrameHistory,
     setStageTab,
     setErrorNotice,
+    onSpriteIdentityChange: bumpWorkspaceIdentity,
   });
 
   const {
@@ -344,14 +374,22 @@ export function App() {
   );
 
   const handleReturnHome = useCallback(() => {
+    if (!confirmDiscardPendingPixelEdits('Going home')) return;
     beginWorkspaceLoad();
     resetWorkspaceState({ clearFrames: true, resetStageTab: true });
     setSource(null);
     setActionInput(DEFAULT_ACTION_LABEL);
-  }, [beginWorkspaceLoad, resetWorkspaceState]);
+  }, [
+    beginWorkspaceLoad,
+    confirmDiscardPendingPixelEdits,
+    resetWorkspaceState,
+  ]);
 
   const loadExamplePack = useCallback(
     async (example: ExamplePack) => {
+      if (!confirmDiscardPendingPixelEdits('Opening another character')) {
+        return;
+      }
       const loadToken = beginWorkspaceLoad();
       resetWorkspaceState({ clearFrames: false, resetStageTab: false });
       setGridSize(2);
@@ -403,7 +441,12 @@ export function App() {
         }),
       );
     },
-    [beginWorkspaceLoad, isCurrentWorkspaceLoad, resetWorkspaceState],
+    [
+      beginWorkspaceLoad,
+      confirmDiscardPendingPixelEdits,
+      isCurrentWorkspaceLoad,
+      resetWorkspaceState,
+    ],
   );
 
   const handleSelectFile = useCallback(
@@ -412,6 +455,9 @@ export function App() {
       try {
         const prepared = await prepareUploadImage(file);
         if (!isCurrentWorkspaceLoad(loadToken)) return;
+        if (!confirmDiscardPendingPixelEdits('Opening another character')) {
+          return;
+        }
         const cleanName =
           file.name.replace(/\.[^.]+$/, '').replace(/[-_]+/g, ' ').trim() ||
           'Custom sprite';
@@ -435,6 +481,7 @@ export function App() {
     },
     [
       beginWorkspaceLoad,
+      confirmDiscardPendingPixelEdits,
       isCurrentWorkspaceLoad,
       resetWorkspaceState,
       setErrorNotice,
@@ -464,6 +511,9 @@ export function App() {
 
   const handleApplySketch = useCallback(
     (dataUrl: string) => {
+      if (!confirmDiscardPendingPixelEdits('Opening another character')) {
+        return;
+      }
       beginWorkspaceLoad();
       const { base64, mimeType } = stripDataUrlPrefix(dataUrl);
       resetWorkspaceState({ clearFrames: true, resetStageTab: true });
@@ -478,7 +528,11 @@ export function App() {
         hasInputEdits: false,
       });
     },
-    [beginWorkspaceLoad, resetWorkspaceState],
+    [
+      beginWorkspaceLoad,
+      confirmDiscardPendingPixelEdits,
+      resetWorkspaceState,
+    ],
   );
 
   const handleApplyInputEditor = useCallback(
@@ -492,6 +546,9 @@ export function App() {
       setInputEditorOpen(false);
       setPendingCellRegen(null);
       setNotice(null);
+      // Source changed: a queued save/export aimed at the old input must
+      // not land with the new one (P1-3).
+      bumpWorkspaceIdentity();
       setSource((prev) => {
         if (!prev) {
           return {
@@ -517,7 +574,7 @@ export function App() {
         };
       });
     },
-    [setPendingCellRegen],
+    [bumpWorkspaceIdentity, setPendingCellRegen],
   );
 
   const handleActiveFrameChange = useCallback((frame: string) => {
@@ -565,10 +622,16 @@ export function App() {
 
   const handleResetPixelEdit = useCallback(
     (frameId: string) => {
+      if (!confirmDiscardPendingPixelEdits('Resetting this frame')) return;
       commitFrameMutation((prev) => updateFrameManualEdit(prev, frameId, null));
     },
-    [commitFrameMutation],
+    [commitFrameMutation, confirmDiscardPendingPixelEdits],
   );
+
+  const handleResetAllManualEdits = useCallback(() => {
+    if (!confirmDiscardPendingPixelEdits('Resetting edits')) return;
+    handleClearAllManualEdits();
+  }, [confirmDiscardPendingPixelEdits, handleClearAllManualEdits]);
 
   const handleUndoFrameEdit = useCallback(() => {
     const res = undoFrameHistory(baseFramesRef.current, frameHistory);
@@ -741,7 +804,10 @@ export function App() {
     setErrorNotice,
   });
 
-  // Every save and export goes through here, so none can miss unapplied strokes
+  // Every save and export goes through here, so none can miss unapplied
+  // strokes. Actions bind to the workspace identity at click time; if the
+  // sprite changes before the pipeline settles they drop with a notice
+  // instead of landing on the new sprite (P1-3).
   const runWhenSettled = useSettledActions(
     {
       save: handleSaveProject,
@@ -757,7 +823,26 @@ export function App() {
       recipe: handleDownloadRecipe,
     },
     isPipelineSettled,
-    loadSeqRef,
+    workspaceIdentity,
+    (dropped) => {
+      const labels: Record<string, string> = {
+        save: 'save',
+        sheetPng: 'sheet PNG export',
+        normalsPng: 'normals PNG export',
+        gif: 'GIF export',
+        zip: 'ZIP export',
+        godotTres: 'Godot export',
+        atlasJson: 'atlas JSON export',
+        asepriteJson: 'Aseprite JSON export',
+        hex: 'palette HEX export',
+        gpl: 'palette GPL export',
+        recipe: 'recipe export',
+      };
+      const names = dropped.map((d) => labels[d.name] ?? d.name).join(', ');
+      setErrorNotice(
+        `Queued ${names} cancelled — the sprite changed before it could run. Run it again if you still want it.`,
+      );
+    },
   );
   const runWithLatestEdits: typeof runWhenSettled = (name, arg) => {
     commitPendingPixelEdits();
@@ -974,8 +1059,14 @@ export function App() {
                 phaseLabel={phaseLabel}
                 onChangeBackdrop={setBackdrop}
                 onChangeRenderMode={setRenderMode}
-                onGenerate={handleGeneratePrimary}
-                onPixelizeDirect={() => void handlePixelizeDirect()}
+                onGenerate={() => {
+                  commitPendingPixelEdits();
+                  handleGeneratePrimary();
+                }}
+                onPixelizeDirect={() => {
+                  commitPendingPixelEdits();
+                  void handlePixelizeDirect();
+                }}
                 onActiveFrameChange={handleActiveFrameChange}
                 stageHandleRef={stageHandleRef}
               />
@@ -1043,7 +1134,7 @@ export function App() {
                     ? undefined
                     : () => handleOpenPixelStudioForFrame(displayFrames[0]?.id)
                 }
-                onResetManualEdits={handleClearAllManualEdits}
+                onResetManualEdits={handleResetAllManualEdits}
                 onEnableBinaryAlpha={() => {
                   commitPendingPixelEdits();
                   handleEnableBinaryAlpha();
@@ -1105,9 +1196,12 @@ export function App() {
         onSaveCurrent={(overwriteId?: string) =>
           runWithLatestEdits('save', overwriteId)
         }
-        onLoadProject={(proj: SavedSpriteProject) =>
-          void handleLoadProject(proj)
-        }
+        onLoadProject={(proj: SavedSpriteProject) => {
+          if (!confirmDiscardPendingPixelEdits('Opening another character')) {
+            return;
+          }
+          void handleLoadProject(proj);
+        }}
         onDeleteProject={(id: string) => void handleDeleteProject(id)}
       />
 

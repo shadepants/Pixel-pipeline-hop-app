@@ -11,6 +11,12 @@ import {
   getEnabledLoadedFrames,
   getFrameDisplayLabel,
 } from '../lib/frameStore.ts';
+import {
+  decideEditorFrameLoad,
+  isEditorDirty,
+  pixelBuffersEqual,
+  pushEditorHistory,
+} from '../lib/dataLossGuards.ts';
 import { hexToRgb, rgbToHex } from '../lib/oklab.ts';
 import type { OnionSkinMode, SpriteFrameItem } from '../types.ts';
 
@@ -20,6 +26,11 @@ export interface PixelStudioHandle {
   /** Saves unsaved strokes to the frame store. Call before leaving the editor. */
   commitPendingEdits: () => void;
   hasPendingEdits: () => boolean;
+  /**
+   * Reverts unsaved strokes to the baseline. Only call after the user has
+   * explicitly confirmed discarding them (character switch, reset edits).
+   */
+  discardPendingEdits: () => void;
 }
 
 export interface PixelStudioProps {
@@ -205,6 +216,13 @@ export function PixelStudioWorkspace({
     pattern: null,
   });
   const workingRef = useRef<ImageData | null>(null);
+  // Baseline = pixels last loaded from / committed to the frame store.
+  // Dirty is derived by comparing working pixels against it (P1-2), never
+  // from history position, so Apply-then-Undo and history-cap rollover
+  // cannot report clean while a revert is still pending.
+  const baselineRef = useRef<ImageData | null>(null);
+  const loadedFrameIdRef = useRef<string | null>(null);
+  const loadedSigRef = useRef<string | null>(null);
   const prevOnionRef = useRef<ImageData | null>(null);
   const nextOnionRef = useRef<ImageData | null>(null);
   const historyRef = useRef<ImageData[]>([]);
@@ -232,6 +250,21 @@ export function PixelStudioWorkspace({
   const [canUndo, setCanUndo] = useState(false);
   const [canRedo, setCanRedo] = useState(false);
   const [dirty, setDirty] = useState(false);
+  // The sprite changed under pending strokes (undo/redo, generation, …).
+  // Strokes are kept; Apply will overwrite the current frame explicitly.
+  const [orphaned, setOrphaned] = useState(false);
+
+  const onSaveFrameRef = useRef(onSaveFrame);
+  onSaveFrameRef.current = onSaveFrame;
+  const framesRef = useRef(frames);
+  framesRef.current = frames;
+
+  const refreshDirty = useCallback(() => {
+    const next = isEditorDirty(workingRef.current, baselineRef.current);
+    setDirty(next);
+    if (!next) setOrphaned(false);
+    return next;
+  }, []);
 
   const activeFrame = useMemo(() => {
     if (loadedFrames.length === 0) return null;
@@ -378,14 +411,9 @@ export function PixelStudioWorkspace({
     ? `${activeFrame.id}|${getActiveFrameLayer(activeFrame, true)?.url ?? ''}`
     : '';
 
-  useEffect(() => {
-    if (!pipelineEnabled || !activeFrame) return;
-    const data = decodeLayerToImageData(activeFrame);
-    if (!data) return;
-
-    workingRef.current = cloneImageData(data);
-
-    // Resolve prev/next enabled frames in sequence for onion skin ghosts
+  // Onion ghosts only; never touches the working buffer, history or dirty.
+  const refreshOnionGhosts = useCallback(() => {
+    if (!activeFrame) return;
     const seq = enabledFrames.length > 1 ? enabledFrames : loadedFrames;
     const idxInSeq = seq.findIndex((f) => f.id === activeFrame.id);
     if (seq.length > 1 && idxInSeq !== -1) {
@@ -403,20 +431,80 @@ export function PixelStudioWorkspace({
       prevOnionRef.current = null;
       nextOnionRef.current = null;
     }
+  }, [activeFrame, enabledFrames, loadedFrames]);
 
+  // Single guard for every displayFrames change (P1-1). Identity-only
+  // changes (Action-label typing, first Alpha/Lit/Normals fill, palette
+  // refresh) keep pending strokes untouched; a sprite replaced under dirty
+  // strokes keeps them orphaned instead of wiping them. Explicit discard
+  // paths confirm in App and revert via discardPendingEdits first, so they
+  // arrive here clean and load normally.
+  useEffect(() => {
+    if (!pipelineEnabled || !activeFrame) return;
+
+    const sameSig =
+      loadedFrameIdRef.current === activeFrame.id &&
+      loadedSigRef.current === activeLayerSig;
+    if (sameSig && workingRef.current) {
+      refreshOnionGhosts();
+      redrawCanvasRef.current();
+      return;
+    }
+
+    const data = decodeLayerToImageData(activeFrame);
+    if (!data) return;
+
+    const decision = decideEditorFrameLoad({
+      hasWorking: Boolean(workingRef.current),
+      loadedFrameId: loadedFrameIdRef.current,
+      incomingFrameId: activeFrame.id,
+      loadedSig: loadedSigRef.current,
+      incomingSig: activeLayerSig,
+      dirty: isEditorDirty(workingRef.current, baselineRef.current),
+      incomingEqualsWorking: pixelBuffersEqual(data, workingRef.current),
+    });
+
+    if (decision === 'keep' || decision === 'keep-orphaned') {
+      // Own-commit echo: adopt the incoming pixels as the new baseline so
+      // editor Undo past the Apply reads dirty again (P1-2).
+      if (decision === 'keep') {
+        baselineRef.current = cloneImageData(data);
+      }
+      loadedFrameIdRef.current = activeFrame.id;
+      loadedSigRef.current = activeLayerSig;
+      setOrphaned(decision === 'keep-orphaned');
+      refreshOnionGhosts();
+      refreshDirty();
+      redrawCanvasRef.current();
+      return;
+    }
+
+    if (decision === 'commit-then-load' && loadedFrameIdRef.current) {
+      onSaveFrameRef.current(
+        loadedFrameIdRef.current,
+        cloneImageData(workingRef.current!),
+      );
+    }
+
+    workingRef.current = cloneImageData(data);
+    baselineRef.current = cloneImageData(data);
+    loadedFrameIdRef.current = activeFrame.id;
+    loadedSigRef.current = activeLayerSig;
+    refreshOnionGhosts();
     historyRef.current = [cloneImageData(data)];
     historyIdxRef.current = 0;
     setGridDim(data.width);
     setCanUndo(false);
     setCanRedo(false);
-    setDirty(false);
+    setOrphaned(false);
+    refreshDirty();
     redrawCanvasRef.current();
   }, [
     pipelineEnabled,
     activeFrame,
     activeLayerSig,
-    enabledFrames,
-    loadedFrames,
+    refreshDirty,
+    refreshOnionGhosts,
   ]);
 
   useEffect(() => {
@@ -426,14 +514,16 @@ export function PixelStudioWorkspace({
   const pushHistory = () => {
     const cur = workingRef.current;
     if (!cur) return;
-    const sliced = historyRef.current.slice(0, historyIdxRef.current + 1);
-    sliced.push(cloneImageData(cur));
-    if (sliced.length > 32) sliced.shift();
-    historyRef.current = sliced;
-    historyIdxRef.current = sliced.length - 1;
+    const next = pushEditorHistory(
+      historyRef.current,
+      historyIdxRef.current,
+      cloneImageData(cur),
+    );
+    historyRef.current = next.history;
+    historyIdxRef.current = next.index;
     setCanUndo(historyIdxRef.current > 0);
     setCanRedo(false);
-    setDirty(true);
+    refreshDirty();
   };
 
   const getPixelCoord = (e: { clientX: number; clientY: number }) => {
@@ -490,6 +580,9 @@ export function PixelStudioWorkspace({
     if (mirrorX) {
       setPx(img.width - 1 - x, y);
     }
+    // Mid-stroke pixels are pending work too; derived dirty sees them
+    // before pointer-up pushes history.
+    refreshDirty();
     redrawCanvas();
   };
 
@@ -537,7 +630,7 @@ export function PixelStudioWorkspace({
     );
     setCanUndo(historyIdxRef.current > 0);
     setCanRedo(historyIdxRef.current < historyRef.current.length - 1);
-    setDirty(historyIdxRef.current > 0);
+    refreshDirty();
     redrawCanvas();
   };
 
@@ -549,23 +642,51 @@ export function PixelStudioWorkspace({
     );
     setCanUndo(historyIdxRef.current > 0);
     setCanRedo(historyIdxRef.current < historyRef.current.length - 1);
-    setDirty(true);
+    refreshDirty();
     redrawCanvas();
   };
 
   const handleCommit = () => {
-    if (!workingRef.current || !activeFrame) return;
-    onSaveFrame(activeFrame.id, cloneImageData(workingRef.current));
-    setDirty(false);
+    const frameId = loadedFrameIdRef.current ?? activeFrame?.id;
+    if (!workingRef.current || !frameId) return;
+    // If the frame the strokes belong to no longer exists, committing would
+    // silently no-op in the store; stay dirty and orphaned instead.
+    if (!framesRef.current.some((f) => f.id === frameId)) {
+      setOrphaned(true);
+      refreshDirty();
+      return;
+    }
+    onSaveFrame(frameId, cloneImageData(workingRef.current));
+    // Baseline reset on Apply (P1-2): undoing past this point diverges
+    // from the applied pixels and reads dirty again.
+    baselineRef.current = cloneImageData(workingRef.current);
+    setOrphaned(false);
+    refreshDirty();
   };
 
   const commitPendingEdits = () => {
-    if (dirty) handleCommit();
+    if (isEditorDirty(workingRef.current, baselineRef.current)) {
+      handleCommit();
+    }
+  };
+
+  const discardPendingEdits = () => {
+    if (!baselineRef.current) return;
+    workingRef.current = cloneImageData(baselineRef.current);
+    historyRef.current = [cloneImageData(baselineRef.current)];
+    historyIdxRef.current = 0;
+    setCanUndo(false);
+    setCanRedo(false);
+    setOrphaned(false);
+    refreshDirty();
+    redrawCanvas();
   };
 
   useImperativeHandle(studioHandleRef, () => ({
     commitPendingEdits,
-    hasPendingEdits: () => dirty,
+    hasPendingEdits: () =>
+      isEditorDirty(workingRef.current, baselineRef.current),
+    discardPendingEdits,
   }));
 
   const handleStepFrame = (delta: -1 | 1) => {
@@ -860,9 +981,11 @@ export function PixelStudioWorkspace({
 
       <div className="modal-foot">
         <span className="pixel-editor-note">
-          {dirty
-            ? 'Unsaved edits on this frame'
-            : 'All pixels stay strictly 1-bit alpha & palette-clean'}
+          {dirty && orphaned
+            ? 'Sprite changed under your unsaved edits — Apply overwrites the current frame'
+            : dirty
+              ? 'Unsaved edits on this frame'
+              : 'All pixels stay strictly 1-bit alpha & palette-clean'}
         </span>
         <div className="modal-foot-actions">
           <button
