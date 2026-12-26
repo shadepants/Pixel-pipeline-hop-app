@@ -9,6 +9,25 @@ Godot/Aseprite/PixiJS/GIF/ZIP exports, Frame Debugger).
 React 19 + TypeScript + Vite client, Express server. The Gemini API key
 lives server-side only; generation is proxied through `POST /api/generate-frame`.
 
+## Features
+
+- Generation: single-call 2×2 sheets (3×3/4×4 experimental), stock
+  two-beat chaining, dual-reference cell regen with preview accept/reject,
+  cancel with pre-run restore. Call-cost labels state worst case
+  ("1 call · up to 3 attempts").
+- Pixel pipeline + QA gate as above; Frame Debugger (shared FPS, onion
+  skin, disabled frames excluded with tag remapping).
+- Pixel Studio: one frame editor with timeline, manual edits, undo.
+  Save/export actions queue until the pipeline settles and include
+  unapplied strokes (see HANDOFF.md for known queue-semantics gaps).
+- Starter characters / example packs, sketch and input editors,
+  IndexedDB project library.
+- Studio and Retro themes (design tokens in `src/styles/themes.css`;
+  preference in localStorage). Mobile layout: bottom-sheet inspector
+  with tabbed panels. Stage backdrops (Light/Checker/Dark) are
+  theme-independent wells; accent/focus colours inside the stage follow
+  the theme.
+
 ## Run
 
 ```sh
@@ -19,6 +38,11 @@ npm test               # full test suite
 npm run typecheck
 npm run build && npm start   # production (NODE_ENV=production)
 ```
+
+Windows note: the commands above are POSIX. From PowerShell, set env vars
+with `$env:NODE_ENV='development'; $env:VITE_DEV='true'` and run
+`npx tsx server.ts` (dev) — `npm run dev`/`npm start` and `cp` assume a
+POSIX shell. Git Bash works as written.
 
 Runtime mode is fail-closed: production requires `K_SERVICE`, `APP_URL`, or
 `NODE_ENV=production`; dev requires both `VITE_DEV=true` and
@@ -45,7 +69,8 @@ for every variable.
 
 ## Exports
 
-- Sheet PNG (transparent RGBA), normals, palette `.hex`/`.gpl`, GIF, ZIP bundle.
+- Sheet PNG (transparent RGBA), normals, palette `.hex`/`.gpl`, GIF, ZIP
+  bundle, CLI recipe (describes the pipeline settings; not executed).
 - Aseprite JSON (array format, `meta.scale: "1"`, duplicate walk entries).
 - PixiJS atlas JSON (separate file from the Aseprite export).
 - Godot 4 `SpriteFrames` `.tres`: the sheet PNG must be downloaded
@@ -55,7 +80,26 @@ for every variable.
 - Pixel determinism is in-browser: the pipeline is deterministic for the
   same inputs in the same browser; PNG encoder bytes may vary by browser.
 
+## Repository workflow (protection)
+
+GitHub `main` is the source of truth and is protected by the
+`protect-main` ruleset: changes land only via pull request, force pushes
+and deletions are blocked, nobody bypasses. In particular, **AI Studio's
+direct sync push to `main` is rejected by the ruleset** — that is the
+protection working as designed (it is why the Dec 25 updates landed via
+Claude on PR branches). Working flow: AI Studio **pulls** from GitHub;
+changes made anywhere land via branch + PR (Claude/Blanco seat), then AI
+Studio pulls again. Never copy an AI Studio export over this repo.
+
+CI (`.github/workflows/ci.yml`) runs typecheck, tests, and build on PRs
+and pushes to `main`, but as of 2026-12-26 GitHub Actions cannot start
+jobs on this account (billing lock) — CI execution is UNVERIFIED; run
+`npm test && npm run typecheck && npm run build` locally (108 tests).
+
 ## Licence
 
 MIT — see `LICENSE`. Generated-image rights depend on the model provider's
-terms, not this licence.
+terms, not this licence. Starter-character artwork is not in this repo:
+it loads from an external AI Studio CDN (`src/lib/gstaticUrl.ts`), its
+provenance/licence is undocumented, and a self-hosted build without that
+CDN will show broken starter thumbnails.
