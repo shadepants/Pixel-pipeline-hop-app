@@ -65,8 +65,7 @@ export function GenerationControls({
                 role="radio"
                 aria-checked={view === v}
                 className={`seg-btn ${view === v ? 'is-active' : ''}`}
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   onChangeView(v);
                 }}
               >
@@ -123,8 +122,7 @@ export function GenerationControls({
                   aria-checked={gridSize === sz}
                   className={`seg-btn grid-seg-btn ${gridSize === sz ? 'is-active' : ''}`}
                   disabled={isBusy}
-                  onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                    e.currentTarget.blur();
+                  onClick={() => {
                     onChangeGridSize(sz);
                   }}
                 >
@@ -155,8 +153,7 @@ export function GenerationControls({
             aria-checked={generationMode === 'sheet-2x2'}
             className={`seg-btn ${generationMode === 'sheet-2x2' ? 'is-active' : ''}`}
             disabled={isBusy}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onChangeGenerationMode('sheet-2x2');
             }}
           >
@@ -169,8 +166,7 @@ export function GenerationControls({
             aria-checked={generationMode === 'chaining'}
             className={`seg-btn ${generationMode === 'chaining' ? 'is-active' : ''}`}
             disabled={isBusy}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onChangeGenerationMode('chaining');
             }}
           >
@@ -207,8 +203,7 @@ export function GenerationControls({
           type="button"
           className="btn btn-primary btn-generate"
           disabled={isBusy || retryCountdownSec > 0}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onGeneratePrimary();
           }}
         >
@@ -236,8 +231,7 @@ export function GenerationControls({
           <button
             type="button"
             className="btn btn-secondary btn-cancel-gen"
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onCancelGeneration();
             }}
           >
