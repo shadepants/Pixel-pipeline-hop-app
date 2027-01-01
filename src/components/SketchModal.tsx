@@ -1,3 +1,4 @@
+import { trapDialogFocus } from './trapDialogFocus';
 import { useEffect, useRef, useState } from 'react';
 
 interface SketchModalProps {
@@ -172,6 +173,8 @@ export function SketchModal({
   return (
     <div
       className="modal-scrim"
+      ref={trapDialogFocus}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
       aria-label="Sketch character"

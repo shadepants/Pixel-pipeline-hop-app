@@ -1,3 +1,4 @@
+import { trapDialogFocus } from './trapDialogFocus';
 import { useEffect, useMemo, useState } from 'react';
 import {
   GRID_RECOVERY_BENCHMARKS,
@@ -75,10 +76,13 @@ export function PipelineGuideDrawer({
     <div
       className={`drawer-root ${open ? 'is-open' : ''}`}
       aria-hidden={!open}
+      inert={!open}
     >
       <div className="drawer-scrim" onClick={onClose} />
       <aside
         className="drawer-panel drawer-panel-wide"
+        ref={open ? trapDialogFocus : undefined}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Master Pixel Tools v2 Pipeline Guide"
@@ -142,6 +146,7 @@ export function PipelineGuideDrawer({
               <div className="guide-filters">
                 <input
                   type="search"
+                  aria-label="Filter pipeline tools"
                   className="action-input guide-search"
                   placeholder="Filter tools, Godot, OKLab, MCP, matting..."
                   value={query}

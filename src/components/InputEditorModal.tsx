@@ -1,3 +1,4 @@
+import { trapDialogFocus } from './trapDialogFocus';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   applyBrightnessContrast,
@@ -611,7 +612,10 @@ export function InputEditorModal({
   return (
     <div
       className="modal-backdrop"
+      ref={trapDialogFocus}
+      tabIndex={-1}
       role="dialog"
+      onKeyDown={(event) => { if (event.key === "Escape") onClose(); }}
       aria-modal="true"
       aria-labelledby="input-editor-title"
       onClick={(e: { target: EventTarget; currentTarget: HTMLDivElement }) => {
