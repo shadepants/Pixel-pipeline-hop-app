@@ -584,8 +584,7 @@ export function FrameDebugger({
                 type="button"
                 className={`seg-btn debugger-touch-seg ${backdrop === opt.id ? 'is-active' : ''}`}
                 aria-pressed={backdrop === opt.id}
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   onChangeBackdrop(opt.id);
                 }}
               >
@@ -772,8 +771,7 @@ export function FrameDebugger({
                 type="button"
                 className={`seg-btn debugger-touch-seg ${onionSkinMode === opt.id ? 'is-active' : ''}`}
                 aria-pressed={onionSkinMode === opt.id}
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   onChangeOnionSkinMode(opt.id);
                 }}
               >
