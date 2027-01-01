@@ -150,8 +150,7 @@ export function PipelinePanel({
             type="button"
             className={`seg-btn ${!config.enabled ? 'is-active' : ''}`}
             disabled={disabled}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onChangeConfig((prev) => ({ ...prev, enabled: false }));
             }}
           >
@@ -161,8 +160,7 @@ export function PipelinePanel({
             type="button"
             className={`seg-btn ${config.enabled ? 'is-active' : ''}`}
             disabled={disabled}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onChangeConfig((prev) => ({ ...prev, enabled: true }));
             }}
           >
@@ -182,8 +180,7 @@ export function PipelinePanel({
             type="button"
             className="btn btn-secondary btn-compact pipeline-enable-btn"
             disabled={disabled}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onChangeConfig((prev) => ({ ...prev, enabled: true }));
             }}
           >
@@ -211,8 +208,7 @@ export function PipelinePanel({
                 role="tab"
                 aria-selected={activeTab === tabId}
                 className={`pipeline-tab-btn ${activeTab === tabId ? 'is-active' : ''}`}
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   setActiveTab(tabId);
                 }}
               >
@@ -240,8 +236,7 @@ export function PipelinePanel({
                       key={res}
                       type="button"
                       className={`seg-btn ${config.resolution === res ? 'is-active' : ''}`}
-                      onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                        e.currentTarget.blur();
+                      onClick={() => {
                         handlePickResolution(res);
                       }}
                     >
@@ -309,8 +304,7 @@ export function PipelinePanel({
                       key={opt.id}
                       type="button"
                       className={`seg-btn ${config.outlineMode === opt.id ? 'is-active' : ''}`}
-                      onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                        e.currentTarget.blur();
+                      onClick={() => {
                         onChangeConfig((prev) => ({
                           ...prev,
                           outlineMode: opt.id,
@@ -384,8 +378,7 @@ export function PipelinePanel({
                       key={opt.id}
                       type="button"
                       className={`seg-btn ${config.ditherMode === opt.id ? 'is-active' : ''}`}
-                      onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                        e.currentTarget.blur();
+                      onClick={() => {
                         onChangeConfig((prev) => ({
                           ...prev,
                           ditherMode: opt.id,
