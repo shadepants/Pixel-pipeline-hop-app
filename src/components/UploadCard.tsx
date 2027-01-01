@@ -43,8 +43,7 @@ export function UploadCard({
           type="button"
           className="quiet-action-link"
           disabled={disabled}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onClear();
           }}
         >
@@ -57,8 +56,7 @@ export function UploadCard({
         tabIndex={0}
         className={`character-preview-box ${dragging ? 'is-dragging' : ''}`}
         aria-label="Replace character image"
-        onClick={(e: { currentTarget: HTMLDivElement }) => {
-          e.currentTarget.blur();
+        onClick={() => {
           if (!disabled) inputRef.current?.click();
         }}
         onKeyDown={(e: { key: string; preventDefault: () => void }) => {
@@ -107,8 +105,7 @@ export function UploadCard({
           type="button"
           className="btn btn-secondary btn-compact"
           disabled={disabled}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onOpenInputEditor();
           }}
         >
@@ -138,8 +135,7 @@ export function UploadCard({
           type="button"
           className="btn btn-secondary btn-compact"
           disabled={disabled}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             inputRef.current?.click();
           }}
         >
@@ -171,8 +167,7 @@ export function UploadCard({
           type="button"
           className="btn btn-secondary btn-compact"
           disabled={disabled}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onOpenSketch();
           }}
         >
