@@ -136,7 +136,6 @@ export function FrameTimeline({
               }) => {
                 if (!clickable) return;
                 if ((e.target as HTMLElement).closest('button')) return;
-                e.currentTarget.blur();
                 onPreviewFrame(frameKey);
               }}
               onKeyDown={(e: {

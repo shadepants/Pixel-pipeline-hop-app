@@ -501,7 +501,12 @@ export class TestStageEngine {
 
   private handleKeyDown = (e: KeyboardEvent): void => {
     if (e.metaKey || e.ctrlKey || e.altKey) return;
-    if (isEditableElement(e.target)) return;
+    if (e.defaultPrevented || isEditableElement(e.target)) return;
+    // Preserve native keyboard activation and composite control navigation.
+    if (
+      e.target instanceof Element &&
+      e.target.closest('button, a[href], summary, [role="button"], [role="tab"], [role="radio"], [role="slider"], [role="switch"]')
+    ) return;
     if (document.querySelector('.modal-scrim, .drawer-root.is-open')) return;
 
     const code = e.code;

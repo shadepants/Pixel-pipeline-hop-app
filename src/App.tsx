@@ -893,8 +893,7 @@ export function App() {
                     role="tab"
                     aria-selected={stageTab === 'stage'}
                     className={`seg-btn stage-tab-btn ${stageTab === 'stage' ? 'is-active' : ''}`}
-                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                      e.currentTarget.blur();
+                    onClick={() => {
                       handleChangeStageTab('stage');
                     }}
                   >
@@ -905,8 +904,7 @@ export function App() {
                     role="tab"
                     aria-selected={stageTab === 'debugger'}
                     className={`seg-btn stage-tab-btn ${stageTab === 'debugger' ? 'is-active' : ''}`}
-                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                      e.currentTarget.blur();
+                    onClick={() => {
                       handleChangeStageTab('debugger');
                     }}
                   >
@@ -917,8 +915,7 @@ export function App() {
                     role="tab"
                     aria-selected={stageTab === 'pixel-studio'}
                     className={`seg-btn stage-tab-btn ${stageTab === 'pixel-studio' ? 'is-active' : ''}`}
-                    onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                      e.currentTarget.blur();
+                    onClick={() => {
                       handleChangeStageTab('pixel-studio');
                     }}
                   >

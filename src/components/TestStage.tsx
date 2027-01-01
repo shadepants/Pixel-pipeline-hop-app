@@ -251,8 +251,7 @@ export function TestStage({
                   disabled={needsNormals && !hasNormals}
                   className={`seg-btn ${renderMode === opt.id ? 'is-active' : ''}`}
                   aria-pressed={renderMode === opt.id}
-                  onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                    e.currentTarget.blur();
+                  onClick={() => {
                     onChangeRenderMode(opt.id);
                   }}
                 >
@@ -287,8 +286,7 @@ export function TestStage({
               type="button"
               className={`seg-btn ${backdrop === opt.id ? 'is-active' : ''}`}
               aria-pressed={backdrop === opt.id}
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 onChangeBackdrop(opt.id);
               }}
             >
@@ -324,8 +322,7 @@ export function TestStage({
                 <button
                   type="button"
                   className="btn btn-primary"
-                  onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                    e.currentTarget.blur();
+                  onClick={() => {
                     onGenerate();
                   }}
                 >
@@ -334,8 +331,7 @@ export function TestStage({
                 <button
                   type="button"
                   className="btn btn-secondary"
-                  onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                    e.currentTarget.blur();
+                  onClick={() => {
                     onPixelizeDirect();
                   }}
                 >
@@ -354,8 +350,7 @@ export function TestStage({
             type="button"
             className={`stage-ctrl-btn ${autoWalk ? 'is-active' : ''}`}
             aria-pressed={autoWalk}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               handleToggleWalk();
             }}
           >
@@ -393,8 +388,7 @@ export function TestStage({
               className={`stage-ctrl-btn ${sprintOn ? 'is-active' : ''}`}
               aria-pressed={sprintOn}
               title="Sprint / Run cycle (or hold Shift while moving)"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 handleToggleSprint();
               }}
             >
@@ -407,8 +401,7 @@ export function TestStage({
               type="button"
               className="stage-ctrl-btn"
               title="3-phase Jump → Fall → Land arc (Space)"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 handleTriggerJump();
               }}
             >
@@ -420,8 +413,7 @@ export function TestStage({
             type="button"
             className="stage-ctrl-btn stage-ctrl-action"
             title={stageCapabilities.hasJumpArc ? 'Trigger Action (E)' : 'Trigger Action (Space)'}
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               handleTriggerAction();
             }}
           >
@@ -487,8 +479,7 @@ export function TestStage({
               type="button"
               className="stage-ctrl-btn"
               title="Trigger Hurt pose (H)"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 handleTriggerHurt();
               }}
             >
@@ -501,8 +492,7 @@ export function TestStage({
               type="button"
               className="stage-ctrl-btn"
               title="Trigger Victory pose (V)"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 handleTriggerVictory();
               }}
             >

@@ -79,8 +79,7 @@ export function TopBar({
               type="button"
               className="brand brand-button"
               aria-label="Return to Sprite Hop start screen"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 onReturnHome();
               }}
             >
@@ -100,8 +99,7 @@ export function TopBar({
               className="btn btn-secondary topbar-save-btn"
               disabled={isSavingProject}
               title="Save current sprite project to local browser library"
-              onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                e.currentTarget.blur();
+              onClick={() => {
                 onQuickSaveProject();
               }}
             >
@@ -167,8 +165,7 @@ export function TopBar({
           <button
             type="button"
             className="btn btn-ghost topbar-library-btn"
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onOpenLibrary();
             }}
           >
@@ -198,8 +195,7 @@ export function TopBar({
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onOpenGuide();
             }}
           >
@@ -230,8 +226,7 @@ export function TopBar({
           <button
             type="button"
             className="btn btn-secondary"
-            onClick={(e: { currentTarget: HTMLButtonElement }) => {
-              e.currentTarget.blur();
+            onClick={() => {
               onOpenExamples();
             }}
           >
