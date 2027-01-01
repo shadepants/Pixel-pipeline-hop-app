@@ -8,6 +8,7 @@ export function trapDialogFocus(dialog: HTMLElement | null) {
     ? dialog.closest('main')?.querySelector<HTMLElement>('.mobile-nav')
     : null;
   const trap = createFocusTrap(nav ? [dialog, nav] : dialog, {
+    initialFocus: nav ? dialog : undefined,
     fallbackFocus: dialog,
     allowOutsideClick: ({ target }) =>
       target instanceof Element && target.matches('.drawer-scrim, .sheet-scrim'),
