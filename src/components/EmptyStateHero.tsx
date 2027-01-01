@@ -417,7 +417,6 @@ export function EmptyStateHero({
             aria-label="Upload a character photo or doodle"
             onClick={(e: { target: EventTarget; currentTarget: HTMLDivElement }) => {
               if ((e.target as HTMLElement).closest('button')) return;
-              e.currentTarget.blur();
               inputRef.current?.click();
             }}
             onKeyDown={(e: {
@@ -438,8 +437,7 @@ export function EmptyStateHero({
               <button
                 type="button"
                 className="btn btn-primary btn-hero"
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   inputRef.current?.click();
                 }}
               >
@@ -470,8 +468,7 @@ export function EmptyStateHero({
               <button
                 type="button"
                 className="btn btn-secondary btn-hero"
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   onOpenInputEditor();
                 }}
               >
@@ -495,8 +492,7 @@ export function EmptyStateHero({
               <button
                 type="button"
                 className="btn btn-ghost btn-hero"
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   onOpenSketch();
                 }}
               >
