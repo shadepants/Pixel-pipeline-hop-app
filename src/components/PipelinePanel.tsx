@@ -451,6 +451,7 @@ export function PipelinePanel({
                 <input
                   ref={paletteFileRef}
                   type="file"
+                  aria-label="Import palette file"
                   accept=".hex,.gpl,.txt"
                   className="sr-only"
                   onChange={(e: { target: HTMLInputElement }) => {

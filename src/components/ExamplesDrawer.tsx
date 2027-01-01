@@ -1,3 +1,4 @@
+import { trapDialogFocus } from './trapDialogFocus';
 import { useEffect } from 'react';
 import { PRELOADED_EXAMPLES } from '../data/examples.ts';
 import { VIEW_LABELS, type ExamplePack } from '../types.ts';
@@ -31,10 +32,13 @@ export function ExamplesDrawer({
     <div
       className={`drawer-root ${open ? 'is-open' : ''}`}
       aria-hidden={!open}
+      inert={!open}
     >
       <div className="drawer-scrim" onClick={onClose} />
       <aside
         className="drawer-panel"
+        ref={open ? trapDialogFocus : undefined}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Examples"

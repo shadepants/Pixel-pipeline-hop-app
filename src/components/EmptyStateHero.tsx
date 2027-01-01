@@ -402,6 +402,7 @@ export function EmptyStateHero({
           <input
             ref={inputRef}
             type="file"
+            aria-label="Upload source image"
             accept="image/png,image/jpeg,image/webp"
             className="sr-only"
             onChange={(e: { target: HTMLInputElement }) => {

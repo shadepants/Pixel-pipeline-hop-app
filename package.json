@@ -17,6 +17,7 @@
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "focus-trap": "7.6.6",
     "gifenc": "^1.0.3",
     "react": "^19.0.1",
     "react-dom": "^19.0.1",

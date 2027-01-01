@@ -1,3 +1,4 @@
+import { trapDialogFocus } from './trapDialogFocus';
 import { useEffect, useRef, type ReactNode } from 'react';
 
 export type InspectorTab = 'create' | 'pipeline' | 'export';
@@ -38,18 +39,10 @@ export function InspectorHost({
   onCloseSheet,
   children,
 }: InspectorHostProps) {
-  const closeRef = useRef<HTMLButtonElement | null>(null);
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const swipeStartRef = useRef<number | null>(null);
   const isSheet = isNarrow && sheetOpen;
   const activeLabel = tabs.find((tab) => tab.id === activeTab)?.label ?? '';
-
-  useEffect(() => {
-    if (!isSheet) return;
-    const opener = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus({ preventScroll: true });
-    return () => opener?.focus({ preventScroll: true });
-  }, [isSheet]);
 
   useEffect(() => {
     bodyRef.current?.scrollTo({ top: 0 });
@@ -74,6 +67,10 @@ export function InspectorHost({
       <aside
         id="inspector"
         className={`controls-col inspector ${sheetOpen ? 'is-open' : ''}`}
+        ref={isSheet ? trapDialogFocus : undefined}
+        tabIndex={isSheet ? -1 : undefined}
+        inert={isNarrow && !sheetOpen}
+        aria-modal={isSheet || undefined}
         role={isNarrow ? 'dialog' : undefined}
         aria-label={isNarrow ? activeLabel : 'Sprite and pipeline controls'}
       >
@@ -107,7 +104,6 @@ export function InspectorHost({
           <span className="sheet-handle" aria-hidden="true" />
           <h2 className="sheet-title">{activeLabel}</h2>
           <button
-            ref={closeRef}
             type="button"
             className="btn btn-ghost btn-compact"
             onClick={onCloseSheet}

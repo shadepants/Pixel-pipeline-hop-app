@@ -1,3 +1,4 @@
+import { trapDialogFocus } from './trapDialogFocus';
 import { useEffect } from 'react';
 import type { SavedSpriteProject } from '../lib/projectLibrary.ts';
 import { VIEW_LABELS } from '../types.ts';
@@ -55,10 +56,13 @@ export function LibraryDrawer({
     <div
       className={`drawer-root ${open ? 'is-open' : ''}`}
       aria-hidden={!open}
+      inert={!open}
     >
       <div className="drawer-scrim" onClick={onClose} />
       <aside
         className="drawer-panel library-drawer-panel"
+        ref={open ? trapDialogFocus : undefined}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="Local Sprite Library"

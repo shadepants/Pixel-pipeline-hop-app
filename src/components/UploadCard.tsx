@@ -84,6 +84,7 @@ export function UploadCard({
         <input
           ref={inputRef}
           type="file"
+          aria-label="Replace source image"
           accept="image/png,image/jpeg,image/webp"
           className="sr-only"
           onChange={(e: { target: HTMLInputElement }) => {
