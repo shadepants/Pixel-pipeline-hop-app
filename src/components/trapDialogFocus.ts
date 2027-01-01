@@ -13,7 +13,6 @@ export function trapDialogFocus(dialog: HTMLElement | null) {
       target instanceof Element && target.matches('.drawer-scrim, .sheet-scrim'),
     escapeDeactivates: false,
     delayInitialFocus: false,
-    preventScroll: true,
   });
   trap.activate();
   return () => {
