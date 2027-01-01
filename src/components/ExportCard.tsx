@@ -67,8 +67,7 @@ export function ExportCard({
                 type="button"
                 className={`seg-btn ${exportScale === s ? 'is-active' : ''}`}
                 disabled={disabled}
-                onClick={(e: { currentTarget: HTMLButtonElement }) => {
-                  e.currentTarget.blur();
+                onClick={() => {
                   onChangeScale(s);
                 }}
               >
@@ -85,8 +84,7 @@ export function ExportCard({
           type="button"
           className="btn btn-secondary btn-compact"
           disabled={disabled}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadSheetPng();
           }}
         >
@@ -96,8 +94,7 @@ export function ExportCard({
           type="button"
           className="btn btn-secondary btn-compact"
           disabled={disabled || !hasNormals}
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadNormalsPng();
           }}
         >
@@ -108,8 +105,7 @@ export function ExportCard({
           className="btn btn-secondary btn-compact"
           disabled={disabled}
           title="Export transparent animated GIF89a (infinite loop, disposal 2)"
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadGif();
           }}
         >
@@ -120,8 +116,7 @@ export function ExportCard({
           className="btn btn-secondary btn-compact"
           disabled={disabled}
           title="Export ZIP bundle (individual frame PNGs, packed sheet PNG, Atlas JSON, palette.hex)"
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadZip();
           }}
         >
@@ -136,8 +131,7 @@ export function ExportCard({
           className="btn btn-secondary btn-xs"
           disabled={disabled}
           title="Export Godot 4 SpriteFrames .tres (sheet PNG must be placed at res://assets/sprites/ — not engine-validated)"
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadGodotTres();
           }}
         >
@@ -148,8 +142,7 @@ export function ExportCard({
           className="btn btn-secondary btn-xs"
           disabled={disabled}
           title="Export PixiJS Atlas JSON (animations + anchors)"
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadAtlasJson();
           }}
         >
@@ -160,8 +153,7 @@ export function ExportCard({
           className="btn btn-secondary btn-xs"
           disabled={disabled}
           title="Export Aseprite JSON (array format, frameTags)"
-          onClick={(e: { currentTarget: HTMLButtonElement }) => {
-            e.currentTarget.blur();
+          onClick={() => {
             onDownloadAsepriteJson();
           }}
         >
